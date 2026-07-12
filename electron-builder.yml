@@ -1,0 +1,37 @@
+appId: com.local.zrok-desktop-mvp
+productName: zrok Desktop MVP
+copyright: Copyright © 2026
+
+files:
+  - package.json
+  - src/main/**/*
+  - src/preload/**/*
+  - dist/renderer/**/*
+
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - '**/*'
+  - from: resources/assets
+    to: assets
+    filter:
+      - '**/*'
+
+win:
+  icon: resources/assets/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+  artifactName: zrok-desktop-mvp-${version}-win-${arch}-portable.${ext}
+  signExecutable: false
+  requestedExecutionLevel: asInvoker
+
+portable:
+  artifactName: zrok-desktop-mvp-${version}-win-${arch}-portable.${ext}
+
+asar: true
+compression: normal
+npmRebuild: false
+electronDist: node_modules/electron/dist

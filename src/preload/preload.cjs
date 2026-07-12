@@ -1,0 +1,31 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('zrokDesktop', {
+  version: () => ipcRenderer.invoke('zrok:version'),
+  overview: () => ipcRenderer.invoke('zrok:overview'),
+  enable: (token) => ipcRenderer.invoke('zrok:enable', token),
+  listNames: () => ipcRenderer.invoke('zrok:listNames'),
+  createName: (name) => ipcRenderer.invoke('zrok:createName', name),
+  deleteName: (name) => ipcRenderer.invoke('zrok:deleteName', name),
+  listShares: () => ipcRenderer.invoke('zrok:listShares'),
+
+  getState: () => ipcRenderer.invoke('app:getState'),
+  saveProfile: (profile) => ipcRenderer.invoke('profile:save', profile),
+  deleteProfile: (id) => ipcRenderer.invoke('profile:delete', id),
+  startProfile: (id) => ipcRenderer.invoke('share:startProfile', id),
+  stopProfile: (id) => ipcRenderer.invoke('share:stopProfile', id),
+  stopAll: () => ipcRenderer.invoke('share:stopAll'),
+  updateSettings: (settings) => ipcRenderer.invoke('settings:update', settings),
+  selectZrokBinary: () => ipcRenderer.invoke('settings:selectZrokBinary'),
+
+  onLog: (callback) => {
+    const listener = (_event, line) => callback(line);
+    ipcRenderer.on('zrok:log', listener);
+    return () => ipcRenderer.removeListener('zrok:log', listener);
+  },
+  onState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('app:state', listener);
+    return () => ipcRenderer.removeListener('app:state', listener);
+  }
+});

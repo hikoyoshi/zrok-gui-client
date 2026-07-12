@@ -1,0 +1,21 @@
+node_modules/
+data/
+dist/
+.env
+.env.*
+*.log
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+cookies*
+DevToolsActivePort
+
+# zrok is downloaded from the pinned upstream release for local builds.
+resources/bin/*
+!resources/bin/.gitkeep
+!resources/bin/win32-x64/
+resources/bin/win32-x64/*
+!resources/bin/win32-x64/.gitkeep
