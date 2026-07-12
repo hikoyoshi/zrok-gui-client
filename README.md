@@ -34,14 +34,14 @@ An unofficial third-party desktop client for zrok, built with React, Electron, a
 請從 GitHub Releases 下載最新的 Windows x64 portable zip。
 
 1. 將 zip 解壓縮到可寫入的資料夾。
-2. 執行 `zrok-desktop-mvp-<version>-win-x64-portable.exe`。
+2. 執行 `zrok-desktop-mvp-VERSION-win-x64-portable.exe`。
 3. 第一次啟動後，開啟「設定」確認 zrok CLI 與帳號狀態。
 4. 在「服務」建立第一個 Public 或 Private profile。
 
 Download the latest Windows x64 portable zip from GitHub Releases.
 
 1. Extract the zip to a writable folder.
-2. Run `zrok-desktop-mvp-<version>-win-x64-portable.exe`.
+2. Run `zrok-desktop-mvp-VERSION-win-x64-portable.exe`.
 3. On first launch, open **Settings** and check the zrok CLI and account status.
 4. Create your first Public or Private profile under **Services**.
 
