@@ -15,7 +15,15 @@ const {
   createConfigStore,
   sanitizeSensitiveText,
   isSafeRetryCommand,
-  isAlreadyAbsentDelete
+  isAlreadyAbsentDelete,
+  repairBackoffMs,
+  isGatewayFailureStatus,
+  isServerFailureStatus,
+  isRemoteHealthReason,
+  isRepairableHealthReason,
+  remoteProbeBackoffMs,
+  compareVersions,
+  parseGitHubRelease
 } = require('../src/main/core.cjs');
 
 test('validateReservedName accepts safe zrok names', () => {
@@ -101,6 +109,62 @@ test('isAlreadyAbsentDelete recognizes safe delete reconciliation', () => {
   assert.equal(isAlreadyAbsentDelete(['create', 'name', 'example-demo'], 'name not found'), false);
 });
 
+test('repair backoff grows exponentially and caps at five minutes', () => {
+  assert.equal(repairBackoffMs(1), 5000);
+  assert.equal(repairBackoffMs(4), 40000);
+  assert.equal(repairBackoffMs(20), 300000);
+});
+
+test('gateway health failures include 502, 503, and 504 only', () => {
+  assert.equal(isGatewayFailureStatus(502), true);
+  assert.equal(isGatewayFailureStatus(503), true);
+  assert.equal(isGatewayFailureStatus(504), true);
+  assert.equal(isGatewayFailureStatus(429), false);
+  assert.equal(isGatewayFailureStatus(500), false);
+});
+
+test('health policy never restarts zrok for public or local backend failures', () => {
+  assert.equal(isServerFailureStatus(500), true);
+  assert.equal(isServerFailureStatus(599), true);
+  assert.equal(isServerFailureStatus(429), false);
+  assert.equal(isRemoteHealthReason('gateway-unavailable'), true);
+  assert.equal(isRemoteHealthReason('public-unreachable'), true);
+  assert.equal(isRepairableHealthReason('gateway-unavailable'), false);
+  assert.equal(isRepairableHealthReason('public-unreachable'), false);
+  assert.equal(isRepairableHealthReason('local-unreachable'), false);
+  assert.equal(isRepairableHealthReason('process-exited'), true);
+  assert.equal(isRepairableHealthReason('access-listener-unreachable'), true);
+});
+
+test('remote outage probes back off from two to fifteen minutes', () => {
+  assert.equal(remoteProbeBackoffMs(1), 120000);
+  assert.equal(remoteProbeBackoffMs(2), 300000);
+  assert.equal(remoteProbeBackoffMs(3), 900000);
+  assert.equal(remoteProbeBackoffMs(50), 900000);
+});
+
+test('application versions compare without treating prereleases as stable', () => {
+  assert.equal(compareVersions('0.2.5', '0.2.4'), 1);
+  assert.equal(compareVersions('v0.2.5', '0.2.5'), 0);
+  assert.equal(compareVersions('0.2.5-beta.1', '0.2.5'), -1);
+  assert.equal(compareVersions('invalid', '0.2.5'), null);
+});
+
+test('GitHub release metadata accepts only the verified project release page', () => {
+  const release = parseGitHubRelease({
+    tag_name: 'v0.2.5',
+    name: 'zrok Desktop v0.2.5',
+    body: 'Portable release',
+    published_at: '2026-07-16T00:00:00Z',
+    html_url: 'https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.5',
+    draft: false,
+    prerelease: false
+  });
+  assert.equal(release.version, '0.2.5');
+  assert.equal(release.url, 'https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.5');
+  assert.equal(parseGitHubRelease({ ...release, tag_name: 'v0.2.6', html_url: 'https://example.com/releases/v0.2.6' }), null);
+});
+
 test('parseReservedNames extracts example overview names', () => {
   const text = ['example-demo.shares.zrok.io', 'my-demo.shares.zrok.io'].join('\n');
   assert.deepEqual(parseReservedNames(text), ['example-demo', 'my-demo']);
@@ -181,4 +245,8 @@ test('config store has bundled zrok defaults for beginner UI', () => {
   assert.equal(config.settings.zrokBinaryMode, 'bundled');
   assert.equal(config.settings.customZrokBinaryPath, '');
   assert.equal(config.settings.language, '');
+  assert.equal(config.settings.autoRepair, true);
+  assert.equal(config.settings.checkForUpdates, true);
+  assert.equal(config.settings.lastUpdateCheckAt, null);
+  assert.equal(config.settings.lastNotifiedUpdateVersion, '');
 });

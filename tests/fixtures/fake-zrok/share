@@ -1,0 +1,10 @@
+const args = process.argv.slice(2);
+const reserved = args.find((value) => value.startsWith('public:'))?.slice('public:'.length);
+const endpoint = reserved || 'fakeportabletest';
+
+process.stdout.write(JSON.stringify({
+  level: 'INFO',
+  msg: `your zrok share at the following endpoints:\n${endpoint}.shares.zrok.io`
+}) + '\n');
+
+setInterval(() => {}, 1000);

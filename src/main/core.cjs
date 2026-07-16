@@ -9,6 +9,10 @@ const DEFAULT_CONFIG = {
   settings: {
     closeToTray: true,
     openAtLogin: false,
+    autoRepair: true,
+    checkForUpdates: true,
+    lastUpdateCheckAt: null,
+    lastNotifiedUpdateVersion: '',
     zrokBinaryMode: 'bundled',
     customZrokBinaryPath: '',
     language: ''
@@ -89,6 +93,80 @@ function isAlreadyAbsentDelete(args, text) {
   const normalized = Array.isArray(args) ? args.map((arg) => String(arg || '').toLowerCase()) : [];
   if (normalized[0] !== 'delete' || !['name', 'share'].includes(normalized[1])) return false;
   return /(?:not found|does not exist|doesn't exist|no such (?:share|name)|already deleted)/i.test(String(text || ''));
+}
+
+function repairBackoffMs(attempt, baseMs = 5000, maxMs = 300000) {
+  const normalizedAttempt = Math.max(1, Number(attempt) || 1);
+  return Math.min(maxMs, baseMs * (2 ** (normalizedAttempt - 1)));
+}
+
+function isGatewayFailureStatus(statusCode) {
+  return [502, 503, 504].includes(Number(statusCode));
+}
+
+function isServerFailureStatus(statusCode) {
+  const value = Number(statusCode);
+  return Number.isInteger(value) && value >= 500 && value <= 599;
+}
+
+function isRemoteHealthReason(reason) {
+  return ['gateway-unavailable', 'public-unreachable'].includes(String(reason || ''));
+}
+
+function isRepairableHealthReason(reason) {
+  return ['process-exited', 'access-listener-unreachable'].includes(String(reason || ''));
+}
+
+function remoteProbeBackoffMs(failureCount) {
+  const count = Math.max(1, Number(failureCount) || 1);
+  if (count === 1) return 120000;
+  if (count === 2) return 300000;
+  return 900000;
+}
+
+function parseVersion(value) {
+  const match = String(value || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] || ''
+  };
+}
+
+function compareVersions(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (!a || !b) return null;
+  for (const key of ['major', 'minor', 'patch']) {
+    if (a[key] !== b[key]) return a[key] > b[key] ? 1 : -1;
+  }
+  if (a.prerelease === b.prerelease) return 0;
+  if (!a.prerelease) return 1;
+  if (!b.prerelease) return -1;
+  return a.prerelease.localeCompare(b.prerelease, 'en', { numeric: true }) > 0 ? 1 : -1;
+}
+
+function parseGitHubRelease(payload) {
+  if (!payload || typeof payload !== 'object' || payload.draft || payload.prerelease) return null;
+  const version = String(payload.tag_name || '').replace(/^v/i, '');
+  if (!parseVersion(version)) return null;
+  let releaseUrl;
+  try {
+    releaseUrl = new URL(String(payload.html_url || ''));
+  } catch (_) {
+    return null;
+  }
+  if (releaseUrl.protocol !== 'https:' || releaseUrl.hostname !== 'github.com') return null;
+  if (!releaseUrl.pathname.startsWith('/hikoyoshi/zrok-gui-client/releases/')) return null;
+  return {
+    version,
+    name: String(payload.name || payload.tag_name || `v${version}`).slice(0, 160),
+    notes: String(payload.body || '').slice(0, 4000),
+    publishedAt: payload.published_at || null,
+    url: releaseUrl.toString()
+  };
 }
 
 function parseReservedNames(text) {
@@ -249,6 +327,14 @@ module.exports = {
   sanitizeSensitiveText,
   isSafeRetryCommand,
   isAlreadyAbsentDelete,
+  repairBackoffMs,
+  isGatewayFailureStatus,
+  isServerFailureStatus,
+  isRemoteHealthReason,
+  isRepairableHealthReason,
+  remoteProbeBackoffMs,
+  compareVersions,
+  parseGitHubRelease,
   parseReservedNames,
   normalizeReservedNameItems,
   createProfile,

@@ -28,6 +28,10 @@ An unofficial third-party desktop client for zrok, built with React, Electron, a
 - Settings, command results, account overview, share listing, and diagnostics
 - log boundary 自動遮蔽 enable token、private token 與 share token
 - Sensitive enable, private, and share tokens are redacted at the log boundary
+- 遠端 zrok 服務異常不會觸發重啟風暴；程序退出與 Private listener 中斷可自動修復
+- Remote zrok outages do not trigger restart loops; process exits and Private listener failures can be repaired automatically
+- 每日與手動檢查 GitHub Release 更新，只通知而不自動下載或取代 EXE
+- Daily and manual GitHub Release update checks notify only and never replace the portable EXE
 
 ## Download and Run / 下載與啟動
 
@@ -149,6 +153,8 @@ Additional security behavior:
 - General diagnostics logs redact enable, private, and share tokens.
 - 使用 custom zrok binary 時，請自行確認 binary 的來源、版本與 checksum。
 - When using a custom zrok binary, verify its source, version, and checksum yourself.
+- 啟用自動更新檢查時，App 每天最多向 GitHub Releases API 查詢一次；不會上傳 profile、token 或使用資料。
+- When automatic update checks are enabled, the app queries the GitHub Releases API at most once per day and does not upload profiles, tokens, or usage data.
 - zrok backend service 的資料處理與服務條款由 zrok service provider 負責。
 - Data handling and service terms for the zrok backend are governed by the zrok service provider.
 
@@ -160,6 +166,8 @@ Additional security behavior:
 - The Windows executable is not currently code-signed.
 - Windows SmartScreen 可能顯示未識別的 publisher 警告。
 - Windows SmartScreen may show an unknown-publisher warning.
+- Portable 版本只提供更新通知，不會自行下載或安裝更新。
+- The portable build provides update notifications only and does not download or install updates automatically.
 - Share folder / folder share GUI 不在目前 MVP 範圍。
 - Share-folder / folder-share GUI is outside the current MVP scope.
 - Windows Credential Manager / keytar 尚未整合。

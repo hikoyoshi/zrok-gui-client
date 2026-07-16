@@ -1,7 +1,10 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, Notification, powerMonitor, shell } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
+const net = require('net');
+const http = require('http');
+const https = require('https');
 const {
   createConfigStore,
   parseShareTokens,
@@ -11,8 +14,25 @@ const {
   buildZrokArgs,
   sanitizeSensitiveText,
   isSafeRetryCommand,
-  isAlreadyAbsentDelete
+  isAlreadyAbsentDelete,
+  repairBackoffMs,
+  isServerFailureStatus,
+  isRemoteHealthReason,
+  isRepairableHealthReason,
+  remoteProbeBackoffMs,
+  compareVersions,
+  parseGitHubRelease
 } = require('./core.cjs');
+
+const HEALTH_CHECK_INTERVAL_MS = 60000;
+const HEALTH_CHECK_TIMEOUT_MS = 8000;
+const HEALTH_FAILURE_THRESHOLD = 3;
+const HEALTH_STARTUP_GRACE_MS = 15000;
+const HEALTH_RECOVERY_THRESHOLD = 2;
+const REPAIR_STABLE_WINDOW_MS = 300000;
+const UPDATE_CHECK_INTERVAL_MS = 86400000;
+const UPDATE_CHECK_POLL_MS = 3600000;
+const UPDATE_CHECK_URL = 'https://api.github.com/repos/hikoyoshi/zrok-gui-client/releases/latest';
 
 function appRootDir() {
   return app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '../..');
@@ -37,7 +57,23 @@ let mainWindow = null;
 let tray = null;
 let logBuffer = [];
 const activeShares = new Map();
+const desiredProfiles = new Set();
+const repairStates = new Map();
+const repairAttempts = new Map();
 let quitCleanupPromise = null;
+let healthMonitorTimer = null;
+let healthCheckRunning = false;
+let updateCheckTimer = null;
+let updateState = {
+  status: 'idle',
+  currentVersion: app.getVersion(),
+  latestVersion: '',
+  releaseName: '',
+  releaseNotes: '',
+  releaseUrl: '',
+  checkedAt: null,
+  error: ''
+};
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!gotSingleInstanceLock) {
@@ -163,7 +199,7 @@ function runZrokOnce(args, timeoutMs = 20000) {
   return new Promise((resolve) => {
     const bin = zrokBin();
     if (!bin) {
-      resolve({ ok: false, stdout: '', stderr: 'zrok binary not found. Run npm run prepare:zrok or set ZROK_BIN to a verified executable.', exitCode: null });
+      resolve({ ok: false, stdout: '', stderr: 'zrok binary not found. Run npm run prepare:zrok or select a verified executable.', exitCode: null });
       return;
     }
     if (!fs.existsSync(bin)) {
@@ -191,16 +227,328 @@ function runZrokOnce(args, timeoutMs = 20000) {
   });
 }
 
+function checkUpdatesEnabled() {
+  return configStore.read().settings.checkForUpdates !== false;
+}
+
+function requestJson(url, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(url, {
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': `zrok-desktop/${app.getVersion()}`,
+        'x-github-api-version': '2022-11-28'
+      }
+    }, (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 1048576) request.destroy(new Error('Update response exceeded 1 MB'));
+      });
+      response.on('end', () => {
+        if (response.statusCode !== 200) {
+          reject(new Error(`GitHub update check returned HTTP ${response.statusCode || 0}`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(body));
+        } catch (_) {
+          reject(new Error('GitHub update response was not valid JSON'));
+        }
+      });
+    });
+    request.setTimeout(timeoutMs, () => request.destroy(new Error('Update check timed out')));
+    request.once('error', reject);
+  });
+}
+
+async function checkForAppUpdate(options = {}) {
+  const updateSettings = configStore.read().settings;
+  if (!options.manual && !checkUpdatesEnabled()) return { ok: true, skipped: true, update: updateState, state: getState() };
+  const lastCheckedAt = Date.parse(updateSettings.lastUpdateCheckAt || '');
+  if (!options.manual && Number.isFinite(lastCheckedAt) && Date.now() - lastCheckedAt < UPDATE_CHECK_INTERVAL_MS) {
+    return { ok: true, skipped: true, update: updateState, state: getState() };
+  }
+  updateState = { ...updateState, status: 'checking', error: '' };
+  broadcastState();
+  try {
+    const release = parseGitHubRelease(await requestJson(UPDATE_CHECK_URL));
+    if (!release) throw new Error('Latest GitHub release metadata was invalid');
+    const comparison = compareVersions(release.version, app.getVersion());
+    if (comparison === null) throw new Error('Release version could not be compared');
+    const available = comparison > 0;
+    const checkedAt = new Date().toISOString();
+    updateState = {
+      status: available ? 'available' : 'current',
+      currentVersion: app.getVersion(),
+      latestVersion: release.version,
+      releaseName: release.name,
+      releaseNotes: release.notes,
+      releaseUrl: release.url,
+      checkedAt,
+      error: ''
+    };
+    configStore.updateSettings({ lastUpdateCheckAt: checkedAt });
+    addLog(available ? `Application update v${release.version} is available.` : `Application is current at v${app.getVersion()}.`);
+    if (available && updateSettings.lastNotifiedUpdateVersion !== release.version) {
+      configStore.updateSettings({ lastNotifiedUpdateVersion: release.version });
+      notify('zrok Desktop 有新版本', `v${release.version} 已發布，可從設定頁查看。`);
+    }
+    broadcastState();
+    return { ok: true, available, update: updateState, state: getState() };
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      status: 'error',
+      checkedAt: new Date().toISOString(),
+      error: err.message
+    };
+    addLog(`Application update check failed: ${err.message}`);
+    broadcastState();
+    return { ok: false, error: err.message, update: updateState, state: getState() };
+  }
+}
+
+async function openUpdatePage() {
+  if (!updateState.releaseUrl) return { ok: false, error: 'No verified release page is available.', state: getState() };
+  await shell.openExternal(updateState.releaseUrl);
+  return { ok: true, state: getState() };
+}
+
+function startUpdateChecks() {
+  if (updateCheckTimer) return;
+  setTimeout(() => checkForAppUpdate(), 15000);
+  updateCheckTimer = setInterval(() => checkForAppUpdate(), UPDATE_CHECK_POLL_MS);
+}
+
+function stopUpdateChecks() {
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  updateCheckTimer = null;
+}
+
+function autoRepairEnabled() {
+  return configStore.read().settings.autoRepair !== false;
+}
+
+function clearRepairState(id, resetAttempts = false) {
+  const repair = repairStates.get(id);
+  if (repair?.timer) clearTimeout(repair.timer);
+  repairStates.delete(id);
+  if (resetAttempts) repairAttempts.delete(id);
+}
+
+function clearAllRepairStates(resetAttempts = false) {
+  for (const id of Array.from(repairStates.keys())) clearRepairState(id, resetAttempts);
+  if (resetAttempts) repairAttempts.clear();
+}
+
+function checkTcpEndpoint(endpoint, timeoutMs = HEALTH_CHECK_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const value = String(endpoint || '');
+    const separator = value.lastIndexOf(':');
+    const host = value.slice(0, separator);
+    const port = Number(value.slice(separator + 1));
+    if (!host || !Number.isInteger(port)) {
+      resolve({ ok: false, reason: 'local-unreachable' });
+      return;
+    }
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish({ ok: true }));
+    socket.once('timeout', () => finish({ ok: false, reason: 'local-unreachable' }));
+    socket.once('error', () => finish({ ok: false, reason: 'local-unreachable' }));
+  });
+}
+
+function checkHttpEndpoint(url, timeoutMs = HEALTH_CHECK_TIMEOUT_MS, classifyGatewayFailure = true) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (_) {
+      resolve({ ok: false, reason: 'public-unreachable' });
+      return;
+    }
+    const client = parsed.protocol === 'http:' ? http : https;
+    const request = client.request(parsed, {
+      method: 'HEAD',
+      headers: { 'user-agent': 'zrok-desktop-health-check/1' }
+    }, (response) => {
+      response.resume();
+      const statusCode = Number(response.statusCode || 0);
+      resolve(classifyGatewayFailure && isServerFailureStatus(statusCode)
+        ? { ok: false, reason: 'gateway-unavailable', statusCode }
+        : { ok: true, statusCode });
+    });
+    request.setTimeout(timeoutMs, () => request.destroy(new Error('Health check timed out')));
+    request.once('error', () => resolve({ ok: false, reason: 'public-unreachable' }));
+    request.end();
+  });
+}
+
+async function checkProfileHealth(profile, runtime) {
+  if (!runtime?.child || runtime.child.exitCode !== null) return { ok: false, reason: 'process-exited' };
+  const localEndpoint = profile.type === 'private-access' ? profile.bind : profile.target;
+  const local = await checkTcpEndpoint(localEndpoint);
+  if (!local.ok) return {
+    ...local,
+    reason: profile.type === 'private-access' ? 'access-listener-unreachable' : 'local-unreachable',
+    repairable: profile.type === 'private-access'
+  };
+  if (profile.type !== 'public-service') return { ok: true };
+  const localHttp = await checkHttpEndpoint(`http://${profile.target}`, HEALTH_CHECK_TIMEOUT_MS, false);
+  if (!localHttp.ok) return { ok: false, reason: 'local-unhealthy', repairable: false };
+  if (localHttp.ok && isServerFailureStatus(localHttp.statusCode)) {
+    return { ok: false, reason: 'local-unhealthy', statusCode: localHttp.statusCode, repairable: false };
+  }
+  const publicUrl = profile.reservedName
+    ? `https://${profile.reservedName}.shares.zrok.io`
+    : runtime.urls?.[0];
+  if (!publicUrl) return { ok: true };
+  return { ...(await checkHttpEndpoint(publicUrl)), repairable: false, remote: true };
+}
+
+function scheduleRepair(id, reason = 'process-exited') {
+  if (app.isQuitting || !desiredProfiles.has(id) || !autoRepairEnabled() || activeShares.has(id)) return;
+  const existing = repairStates.get(id);
+  if (existing?.timer) return;
+  const attempt = (repairAttempts.get(id) || 0) + 1;
+  repairAttempts.set(id, attempt);
+  const delayMs = repairBackoffMs(attempt);
+  const nextRetryAt = new Date(Date.now() + delayMs).toISOString();
+  const timer = setTimeout(async () => {
+    const current = repairStates.get(id);
+    if (!current || current.timer !== timer) return;
+    current.timer = null;
+    repairStates.set(id, current);
+    if (app.isQuitting || !desiredProfiles.has(id) || !autoRepairEnabled()) {
+      clearRepairState(id);
+      broadcastState();
+      return;
+    }
+    const result = await startProfile(id, { attempts: 1, retryDelayMs: 1000, fromRepair: true });
+    if (!result.ok && desiredProfiles.has(id)) scheduleRepair(id, 'startup-failed');
+  }, delayMs);
+  repairStates.set(id, { attempt, reason, nextRetryAt, timer });
+  addLog(`Auto-repair scheduled for profile ${id} in ${Math.round(delayMs / 1000)}s (attempt ${attempt}).`);
+  broadcastState();
+}
+
+function reconcileAutoRepairSetting(enabled) {
+  if (!enabled) {
+    clearAllRepairStates(true);
+    broadcastState();
+    return;
+  }
+  for (const id of desiredProfiles) {
+    if (!activeShares.has(id)) scheduleRepair(id, 'auto-repair-enabled');
+  }
+}
+
+async function runHealthChecks() {
+  if (healthCheckRunning || app.isQuitting) return;
+  healthCheckRunning = true;
+  try {
+    const profiles = new Map(configStore.read().profiles.map((profile) => [profile.id, profile]));
+    for (const [id, runtime] of activeShares) {
+      const profile = profiles.get(id);
+      if (!profile || runtime.starting || runtime.healthCheckInFlight || runtime.healthStatus === 'repairing') continue;
+      const now = Date.now();
+      if (now - runtime.startedAt < HEALTH_STARTUP_GRACE_MS) continue;
+      if (runtime.nextHealthCheckAt && now < runtime.nextHealthCheckAt) continue;
+      runtime.healthCheckInFlight = true;
+      try {
+        const health = await checkProfileHealth(profile, runtime);
+        runtime.lastHealthCheckAt = new Date().toISOString();
+        if (health.ok) {
+          runtime.healthSuccessCount += 1;
+          runtime.nextHealthCheckAt = null;
+          const recovering = ['degraded', 'remote-outage'].includes(runtime.healthStatus);
+          if (!recovering || runtime.healthSuccessCount >= HEALTH_RECOVERY_THRESHOLD) {
+            if (recovering && runtime.healthNoticeReason) {
+              notify('zrok Desktop 連線已恢復', `「${profile.name}」已通過連線檢查。`);
+              addLog(`Health check recovered for "${profile.name}" after ${runtime.healthSuccessCount} successful checks.`);
+            }
+            runtime.healthStatus = 'healthy';
+            runtime.healthReason = '';
+            runtime.healthFailureKey = '';
+            runtime.healthFailureCount = 0;
+            runtime.healthNoticeReason = '';
+          }
+          if (now - runtime.startedAt >= REPAIR_STABLE_WINDOW_MS) repairAttempts.delete(id);
+        } else {
+          const remoteFailure = isRemoteHealthReason(health.reason);
+          const failureKey = remoteFailure ? 'remote' : health.reason;
+          runtime.healthFailureCount = runtime.healthFailureKey === failureKey ? runtime.healthFailureCount + 1 : 1;
+          runtime.healthFailureKey = failureKey;
+          runtime.healthSuccessCount = 0;
+          runtime.healthStatus = remoteFailure ? 'remote-outage' : 'degraded';
+          runtime.healthReason = health.reason;
+          runtime.nextHealthCheckAt = remoteFailure ? now + remoteProbeBackoffMs(runtime.healthFailureCount) : null;
+          addLog(`Health check failed for "${profile.name}" (${runtime.healthFailureCount}): ${health.reason}${health.statusCode ? ` ${health.statusCode}` : ''}${remoteFailure ? '; remote outage, automatic restart paused' : ''}`);
+          const noticeThreshold = remoteFailure ? 1 : HEALTH_FAILURE_THRESHOLD;
+          if (runtime.healthFailureCount >= noticeThreshold && runtime.healthNoticeReason !== failureKey) {
+            runtime.healthNoticeReason = failureKey;
+            notify(
+              remoteFailure ? 'zrok 公開服務異常' : 'zrok Desktop 連線異常',
+              remoteFailure
+                ? `「${profile.name}」的本機服務正常，但 zrok 公開入口無法使用；已暫停自動重啟。`
+                : `「${profile.name}」連線檢查失敗。`
+            );
+          }
+          if (runtime.healthFailureCount >= HEALTH_FAILURE_THRESHOLD && isRepairableHealthReason(health.reason) && autoRepairEnabled() && desiredProfiles.has(id)) {
+            runtime.healthStatus = 'repairing';
+            addLog(`Auto-repair restarting "${profile.name}" after repeated health check failures.`);
+            notify('zrok Desktop 自動修復', `「${profile.name}」連線異常，正在重新啟動。`);
+            runtime.child.kill();
+          }
+        }
+      } finally {
+        runtime.healthCheckInFlight = false;
+      }
+    }
+    broadcastState();
+  } finally {
+    healthCheckRunning = false;
+  }
+}
+
+function startHealthMonitor() {
+  if (healthMonitorTimer) return;
+  healthMonitorTimer = setInterval(() => runHealthChecks(), HEALTH_CHECK_INTERVAL_MS);
+  setTimeout(() => runHealthChecks(), HEALTH_STARTUP_GRACE_MS);
+}
+
+function stopHealthMonitor() {
+  if (healthMonitorTimer) clearInterval(healthMonitorTimer);
+  healthMonitorTimer = null;
+}
+
 function profileRuntime(profile) {
   const runtime = activeShares.get(profile.id);
+  const repair = repairStates.get(profile.id);
   let url = '';
   if (profile.type === 'public-service') url = profile.reservedName ? `https://${profile.reservedName}.shares.zrok.io` : (runtime?.urls?.[0] || '');
   if (profile.type === 'private-share') url = runtime?.shareTokens?.[0] ? `Share token: ${runtime.shareTokens[0]}` : '';
   if (profile.type === 'private-access') url = `http://${profile.bind || '127.0.0.1:9191'}`;
   return {
     ...profile,
-    status: runtime ? 'running' : 'stopped',
+    status: runtime ? 'running' : (repair ? 'repairing' : 'stopped'),
     pid: runtime?.child?.pid || null,
+    healthStatus: repair ? 'repairing' : (runtime?.healthStatus || (runtime ? 'checking' : 'stopped')),
+    healthReason: repair?.reason || runtime?.healthReason || '',
+    healthFailureCount: runtime?.healthFailureCount || 0,
+    lastHealthCheckAt: runtime?.lastHealthCheckAt || null,
+    nextHealthCheckAt: runtime?.nextHealthCheckAt ? new Date(runtime.nextHealthCheckAt).toISOString() : null,
+    nextRetryAt: repair?.nextRetryAt || null,
     shareTokens: runtime?.shareTokens || [],
     urls: runtime?.urls || (url ? [url] : []),
     url
@@ -220,6 +568,7 @@ function getState() {
       label: usingBundled ? '使用內建 zrok CLI' : '使用自訂 zrok CLI',
       bundledPath: bundledZrokPath()
     },
+    update: updateState,
     loginItem: app.getLoginItemSettings ? app.getLoginItemSettings({ path: loginExecutablePath() }) : null,
     profiles: config.profiles.map(profileRuntime),
     logs: logBuffer,
@@ -293,13 +642,13 @@ function trayIconImage() {
 function updateTrayMenu() {
   if (!tray) return;
   const state = getState();
-  const running = state.profiles.filter((profile) => profile.status === 'running');
+  const running = state.profiles.filter((profile) => profile.status !== 'stopped');
   tray.setToolTip(`zrok Desktop MVP — ${running.length}/${state.profiles.length} 執行中`);
   const profileItems = state.profiles.length
     ? state.profiles.map((profile) => ({
-      label: `${profile.status === 'running' ? '■ 停止' : '▶ 啟動'} ${profile.name}`,
+      label: `${profile.status !== 'stopped' ? '■ 停止' : '▶ 啟動'} ${profile.name}`,
       click: async () => {
-        if (profile.status === 'running') await stopProfile(profile.id);
+        if (profile.status !== 'stopped') await stopProfile(profile.id);
         else await startProfile(profile.id);
       }
     }))
@@ -388,10 +737,31 @@ function waitForStartup(profile, runtime, timeoutMs) {
 function spawnProfileProcess(profile) {
   const args = buildZrokArgs(profile);
   const bin = zrokBin();
+  if (!bin || !fs.existsSync(bin)) throw new Error('zrok binary not found. Run npm run prepare:zrok or select a verified executable.');
   const child = spawn(bin, args, { windowsHide: true });
   let resolveClose;
   const closePromise = new Promise((resolve) => { resolveClose = resolve; });
-  const runtime = { child, output: '', shareTokens: [], urls: [], cleanedUp: false, cleanupPromise: null, closePromise };
+  const runtime = {
+    child,
+    output: '',
+    shareTokens: [],
+    urls: [],
+    cleanedUp: false,
+    cleanupPromise: null,
+    closePromise,
+    starting: true,
+    intentionalStop: false,
+    startedAt: Date.now(),
+    healthStatus: 'checking',
+    healthReason: '',
+    healthFailureKey: '',
+    healthFailureCount: 0,
+    healthSuccessCount: 0,
+    healthNoticeReason: '',
+    lastHealthCheckAt: null,
+    nextHealthCheckAt: null,
+    healthCheckInFlight: false
+  };
   activeShares.set(profile.id, runtime);
   addLog(`Starting profile "${profile.name}": ${path.basename(bin)} ${args.join(' ')}`);
   addLog(`Spawned PID ${child.pid}`);
@@ -422,6 +792,7 @@ function spawnProfileProcess(profile) {
     } finally {
       activeShares.delete(profile.id);
       resolveClose({ code, signal });
+      if (!runtime.intentionalStop && !runtime.starting) scheduleRepair(profile.id, 'process-exited');
       broadcastState();
     }
   });
@@ -432,26 +803,44 @@ async function startProfile(id, options = {}) {
   const profile = configStore.read().profiles.find((p) => p.id === id);
   if (!profile) return { ok: false, message: 'Profile not found.', state: getState() };
   if (activeShares.has(id)) return { ok: false, message: 'Profile already running.', state: getState() };
+  if (!options.fromRepair) {
+    desiredProfiles.add(id);
+    clearRepairState(id, true);
+  }
   const attempts = options.attempts || 3;
   const retryDelayMs = options.retryDelayMs || 2500;
   let lastStartup = null;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const runtime = spawnProfileProcess(profile);
+    let runtime;
+    try {
+      runtime = spawnProfileProcess(profile);
+    } catch (err) {
+      desiredProfiles.delete(id);
+      addLog(`Profile "${profile.name}" could not start: ${err.message}`);
+      return { ok: false, message: err.message, state: getState() };
+    }
     const startup = await waitForStartup(profile, runtime, 5000);
     lastStartup = startup;
     if (startup.ok) {
+      runtime.starting = false;
+      runtime.healthStatus = 'checking';
+      runtime.healthFailureCount = 0;
+      clearRepairState(id);
       if (!runtime.shareTokens.length && profile.type !== 'private-access') await refreshRuntimeShareTokens(profile, runtime);
       broadcastState();
+      setTimeout(() => runHealthChecks(), HEALTH_STARTUP_GRACE_MS);
       notify('zrok Desktop', `「${profile.name}」已啟動`);
       return { ...startup, state: getState() };
     }
-    activeShares.delete(id);
     if (!startup.retryable || attempt >= attempts) break;
     addLog(`Retrying profile "${profile.name}" after zrok transient error (${attempt}/${attempts - 1}).`);
     await sleep(retryDelayMs);
   }
   if (lastStartup?.retryable) {
     notify('zrok Desktop 啟動失敗', `「${profile.name}」遇到 zrok service 暫時錯誤，請稍後重試。`);
+    if (!options.fromRepair) scheduleRepair(id, 'startup-failed');
+  } else if (!options.fromRepair) {
+    desiredProfiles.delete(id);
   }
   broadcastState();
   return lastStartup || { ok: false, message: 'Profile failed to start.', state: getState() };
@@ -460,9 +849,15 @@ async function startProfile(id, options = {}) {
 async function stopProfile(id) {
   const runtime = activeShares.get(id);
   const profile = configStore.read().profiles.find((p) => p.id === id);
-  if (!runtime) return { ok: true, message: 'Profile is not running.', state: getState() };
+  desiredProfiles.delete(id);
+  clearRepairState(id, true);
+  if (!runtime) {
+    broadcastState();
+    return { ok: true, message: 'Profile is not running.', state: getState() };
+  }
   const pid = runtime.child.pid;
   addLog(`Stopping PID ${pid}`);
+  runtime.intentionalStop = true;
   runtime.child.kill();
   await runtime.closePromise;
   broadcastState();
@@ -471,6 +866,8 @@ async function stopProfile(id) {
 }
 
 async function stopAllShares() {
+  desiredProfiles.clear();
+  clearAllRepairStates(true);
   for (const id of Array.from(activeShares.keys())) await stopProfile(id);
   if (!activeShares.size) notify('zrok Desktop', '所有服務已停止');
   return { ok: true, state: getState() };
@@ -479,6 +876,8 @@ async function stopAllShares() {
 function requestQuitAfterCleanup() {
   if (quitCleanupPromise) return quitCleanupPromise;
   app.isQuitting = true;
+  stopHealthMonitor();
+  stopUpdateChecks();
   quitCleanupPromise = (async () => {
     try {
       await stopAllShares();
@@ -547,6 +946,8 @@ ipcMain.handle('zrok:deleteName', async (_event, name) => {
 ipcMain.handle('zrok:listShares', async () => runZrok(['list', 'shares'], 20000, { attempts: 3, retryDelayMs: 2000 }));
 
 ipcMain.handle('app:getState', async () => getState());
+ipcMain.handle('app:checkForUpdates', async () => checkForAppUpdate({ manual: true }));
+ipcMain.handle('app:openUpdatePage', async () => openUpdatePage());
 ipcMain.handle('profile:save', async (_event, profile) => {
   try {
     const saved = configStore.upsertProfile(profile);
@@ -569,6 +970,13 @@ ipcMain.handle('settings:update', async (_event, settings) => {
   const updated = configStore.updateSettings(settings || {});
   if (Object.prototype.hasOwnProperty.call(settings || {}, 'openAtLogin')) {
     applyOpenAtLogin(updated.openAtLogin);
+  }
+  if (Object.prototype.hasOwnProperty.call(settings || {}, 'autoRepair')) {
+    reconcileAutoRepairSetting(updated.autoRepair !== false);
+  }
+  if (Object.prototype.hasOwnProperty.call(settings || {}, 'checkForUpdates')) {
+    if (updated.checkForUpdates !== false) setTimeout(() => checkForAppUpdate(), 250);
+    else updateState = { ...updateState, status: 'idle', error: '' };
   }
   addLog('Updated settings.');
   broadcastState();
@@ -594,6 +1002,9 @@ if (gotSingleInstanceLock) {
     applyOpenAtLogin(configStore.read().settings.openAtLogin);
     createWindow();
     createTray();
+    startHealthMonitor();
+    startUpdateChecks();
+    powerMonitor.on('resume', () => setTimeout(() => runHealthChecks(), 5000));
     setTimeout(() => autoStartProfiles(), 1200);
   });
 }
