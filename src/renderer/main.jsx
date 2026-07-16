@@ -1,16 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Play, Square, Terminal, ShieldCheck, Copy, RotateCw, Plus, Trash2, Save, KeyRound, Globe2, Settings, ListChecks, Wrench, LockKeyhole, Languages } from 'lucide-react';
+import { Play, Square, Terminal, ShieldCheck, Copy, RotateCw, Plus, Trash2, Save, KeyRound, Globe2, Settings, ListChecks, Wrench, LockKeyhole, Languages, CircleArrowUp, ExternalLink } from 'lucide-react';
 import { LANGUAGE_OPTIONS, detectLanguage, getDictionary } from './i18n.js';
 import './styles.css';
+
+const previewParams = new URLSearchParams(window.location.search);
+const previewProfiles = previewParams.has('remoteOutage') ? [{
+  id: 'browser-profile',
+  type: 'public-service',
+  name: 'Public API',
+  target: '127.0.0.1:3000',
+  reservedName: 'browser-demo',
+  status: 'running',
+  healthStatus: 'remote-outage',
+  healthReason: 'gateway-unavailable',
+  url: 'https://browser-demo.shares.zrok.io'
+}] : [];
+const previewUpdate = previewParams.has('updateAvailable')
+  ? { status: 'available', currentVersion: '0.2.5', latestVersion: '0.2.6', releaseName: 'zrok Desktop v0.2.6', releaseNotes: 'Preview release', releaseUrl: 'https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.6', checkedAt: new Date().toISOString(), error: '' }
+  : { status: 'current', currentVersion: '0.2.5', latestVersion: '0.2.5', releaseName: '', releaseNotes: '', releaseUrl: '', checkedAt: new Date().toISOString(), error: '' };
 
 const mockState = {
   zrokBin: 'Browser preview mode: Electron preload not available',
   dataDir: 'Browser preview mode',
   zrokCli: { mode: 'bundled', label: 'Using bundled zrok CLI', bundledPath: 'resources/bin/win32-x64/zrok2.exe' },
-  runningCount: 0,
-  config: { settings: { zrokBinaryMode: 'bundled', customZrokBinaryPath: '', closeToTray: true, openAtLogin: false, language: '' }, reservedNames: { items: [], lastSyncedAt: null }, profiles: [] },
-  profiles: [],
+  runningCount: previewProfiles.length,
+  config: { settings: { zrokBinaryMode: 'bundled', customZrokBinaryPath: '', closeToTray: true, openAtLogin: false, autoRepair: true, checkForUpdates: true, language: '' }, reservedNames: { items: [], lastSyncedAt: null }, profiles: previewProfiles },
+  update: previewUpdate,
+  profiles: previewProfiles,
   logs: ['Browser preview mode: open with npm run dev for real zrok controls.']
 };
 
@@ -23,6 +40,8 @@ const api = window.zrokDesktop || {
   deleteName: async (name) => ({ ok: true, stdout: `Browser preview: would delete ${name}`, state: { ...mockState, config: { ...mockState.config, reservedNames: { items: [], lastSyncedAt: new Date().toISOString() } } } }),
   listShares: async () => ({ ok: true, stdout: 'Browser preview: no shares.' }),
   getState: async () => mockState,
+  checkForUpdates: async () => ({ ok: true, available: false, update: mockState.update, state: mockState }),
+  openUpdatePage: async () => ({ ok: true, state: mockState }),
   saveProfile: async (p) => ({ ok: true, state: { ...mockState, profiles: [{ ...p, id: 'browser-profile', status: 'stopped', url: p.reservedName ? `https://${p.reservedName}.shares.zrok.io` : '' }] } }),
   deleteProfile: async () => ({ ok: true, state: mockState }),
   startProfile: async () => ({ ok: true, state: mockState, message: 'Browser preview: started' }),
@@ -60,6 +79,7 @@ function App() {
   const [result, setResult] = useState('');
   const [notice, setNotice] = useState(null);
   const [accountStatus, setAccountStatus] = useState(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -78,11 +98,28 @@ function App() {
     const value = dictionary[key];
     return typeof value === 'function' ? value(params) : (value || key);
   };
-  const runningProfiles = useMemo(() => state.profiles.filter((p) => p.status === 'running'), [state.profiles]);
+  const runningProfiles = useMemo(() => state.profiles.filter((p) => p.status !== 'stopped'), [state.profiles]);
   const cliLabel = (state.zrokCli?.mode || settings.zrokBinaryMode) === 'custom' ? t('customCli') : t('bundledCli');
 
-  function statusLabel(status) {
-    return status === 'running' ? t('running') : t('stopped');
+  function statusLabel(profile) {
+    if (profile.status === 'repairing' || profile.healthStatus === 'repairing') return t('repairing');
+    if (profile.healthStatus === 'remote-outage') return t('zrokServiceIssue');
+    if (profile.healthStatus === 'degraded') return t('connectionIssue');
+    if (profile.healthStatus === 'checking') return t('checking');
+    return profile.status === 'running' ? t('running') : t('stopped');
+  }
+
+  function healthReasonLabel(profile) {
+    const reasons = {
+      'local-unreachable': 'healthLocalUnreachable',
+      'local-unhealthy': 'healthLocalUnhealthy',
+      'access-listener-unreachable': 'healthAccessListenerUnreachable',
+      'gateway-unavailable': 'healthGatewayUnavailable',
+      'public-unreachable': 'healthPublicUnreachable',
+      'process-exited': 'healthProcessExited',
+      'startup-failed': 'healthStartupFailed'
+    };
+    return t(reasons[profile.healthReason] || 'healthRepairScheduled');
   }
 
   function typeLabel(type) {
@@ -138,6 +175,24 @@ function App() {
     return response;
   }
 
+  async function checkAppUpdate() {
+    setBusy(true);
+    try {
+      const response = await api.checkForUpdates();
+      if (response?.state) setState(response.state);
+      const available = response?.update?.status === 'available' || response?.available;
+      setResult(`${t('checkAppUpdate')}\n${available ? t('updateAvailableVersion', { version: response.update.latestVersion }) : (response?.ok === false ? t('updateCheckFailed') : t('appUpToDate'))}`);
+      setNotice({ ok: response?.ok !== false, text: response?.ok === false ? t('updateCheckFailed') : (available ? t('updateAvailableVersion', { version: response.update.latestVersion }) : t('appUpToDate')) });
+      if (available) setDismissedUpdateVersion('');
+      return response;
+    } catch (err) {
+      setNotice({ ok: false, text: t('updateCheckFailed') });
+      return { ok: false, error: err.message };
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteReservedName(item) {
     if (!window.confirm(t('deleteNameConfirm', { name: item.name }))) return;
     const response = await run(t('deleteName'), () => api.deleteName(item.name), { notice: t('deleteNameDone') });
@@ -176,6 +231,7 @@ function App() {
     </section>
 
     <nav className="tabs">{tabs.map((tab) => { const Icon = tab.icon; return <button key={tab.id} className={`tab ${activeTab === tab.id ? 'active' : ''}`} onClick={() => { setActiveTab(tab.id); setNotice(null); }}><Icon size={16}/>{tab.label}</button>; })}</nav>
+    {state.update?.status === 'available' && dismissedUpdateVersion !== state.update.latestVersion && <div className="notice update-notice"><span>{t('updateAvailableVersion', { version: state.update.latestVersion })}</span><span className="notice-actions"><button className="link-button" onClick={() => api.openUpdatePage()}><ExternalLink size={15}/>{t('viewRelease')}</button><button className="notice-close" aria-label={t('closeNotice')} onClick={() => setDismissedUpdateVersion(state.update.latestVersion)}>×</button></span></div>}
     {notice && activeTab !== 'diagnostics' && <div className={`notice ${notice.ok ? 'good' : 'bad'}`}><span>{notice.text}</span><span className="notice-actions"><button className="link-button" onClick={() => { setActiveTab('diagnostics'); setNotice(null); }}>{t('viewDiagnostics')}</button><button className="notice-close" aria-label={t('closeNotice')} onClick={() => setNotice(null)}>×</button></span></div>}
 
     {activeTab === 'services' && <section className="tab-panel">
@@ -225,12 +281,13 @@ function App() {
           {state.profiles.map((profile) => <div className="card profile" key={profile.id}>
             <div className="profile-head">
               <div><h2>{profile.name}</h2><p className="muted mono">{typeLabel(profile.type)} {profile.target ? `｜${t('local')}：${profile.target}` : ''}{profile.bind ? `｜${t('entry')}：${profile.bind}` : ''}{profile.autoStart ? `｜${t('autoStart')}` : ''}</p></div>
-              <span className={`pill ${profile.status}`}>{statusLabel(profile.status)}</span>
+              <span className={`pill ${profile.status} ${profile.healthStatus || ''}`}>{statusLabel(profile)}</span>
             </div>
             {profile.url && <p className="url">{profile.url}</p>}
+            {(['degraded', 'repairing', 'remote-outage'].includes(profile.healthStatus)) && <p className={`health-note ${profile.healthStatus}`}>{healthReasonLabel(profile)}</p>}
             <div className="actions">
-              <button onClick={() => run(`${t('start')} ${profile.name}`, () => api.startProfile(profile.id))} disabled={busy || profile.status === 'running'}><Play size={16}/> {t('start')}</button>
-              <button className="danger" onClick={() => run(`${t('stop')} ${profile.name}`, () => api.stopProfile(profile.id))} disabled={busy || profile.status !== 'running'}><Square size={16}/> {t('stop')}</button>
+              <button onClick={() => run(`${t('start')} ${profile.name}`, () => api.startProfile(profile.id))} disabled={busy || profile.status !== 'stopped'}><Play size={16}/> {t('start')}</button>
+              <button className="danger" onClick={() => run(`${t('stop')} ${profile.name}`, () => api.stopProfile(profile.id))} disabled={busy || profile.status === 'stopped'}><Square size={16}/> {t('stop')}</button>
               {profile.url && <button className="secondary" onClick={() => copy(profile.url)}><Copy size={16}/> {t('copy')}</button>}
               <button className="secondary" onClick={() => editProfile(profile)}>{t('edit')}</button>
               <button className="ghost-danger" onClick={() => run(`${t('delete')} ${profile.name}`, () => api.deleteProfile(profile.id))}><Trash2 size={16}/> {t('delete')}</button>
@@ -268,9 +325,20 @@ function App() {
         <p className="muted mono">{t('configFile')}：{state.dataDir ? `${state.dataDir}\\config.json` : ''}</p>
         {settings.customZrokBinaryPath && <p className="muted mono">{t('custom')}：{settings.customZrokBinaryPath}</p>}
         <div className="choice"><label><input type="checkbox" checked={Boolean(settings.openAtLogin)} onChange={(e) => run(e.target.checked ? t('openLoginOn') : t('openLoginOff'), () => api.updateSettings({ openAtLogin: e.target.checked }))}/> {t('openAtLogin')}</label><p className="hint">{t('openAtLoginHint')}</p></div>
+        <div className="choice"><label><input type="checkbox" checked={settings.autoRepair !== false} onChange={(e) => run(e.target.checked ? t('autoRepairOn') : t('autoRepairOff'), () => api.updateSettings({ autoRepair: e.target.checked }))}/> {t('autoRepair')}</label><p className="hint">{t('autoRepairHint')}</p></div>
         <div className="actions"><button className="secondary" onClick={() => run(t('selectZrok'), () => api.selectZrokBinary())}>{t('chooseFile')}</button><button onClick={() => run(t('zrokVersion'), () => api.version())}>{t('checkVersion')}</button></div>
       </div>
       <div className="settings-stack">
+        <div className="card update-card">
+          <h2><CircleArrowUp size={18}/> {t('appUpdates')}</h2>
+          <p className="muted">{t('currentVersion')}：<strong>v{state.update?.currentVersion || '—'}</strong></p>
+          {state.update?.status === 'available' && <div className="update-status available"><strong>{t('updateAvailableVersion', { version: state.update.latestVersion })}</strong><span>{state.update.releaseName}</span></div>}
+          {state.update?.status === 'current' && <div className="update-status current">{t('appUpToDate')}</div>}
+          {state.update?.status === 'error' && <div className="update-status error">{t('updateCheckFailed')}</div>}
+          {state.update?.status === 'checking' && <div className="update-status checking">{t('checkingUpdates')}</div>}
+          <div className="choice"><label><input type="checkbox" checked={settings.checkForUpdates !== false} onChange={(e) => run(e.target.checked ? t('updateChecksOn') : t('updateChecksOff'), () => api.updateSettings({ checkForUpdates: e.target.checked }))}/> {t('automaticUpdateChecks')}</label><p className="hint">{t('updateChecksHint')}</p></div>
+          <div className="actions"><button onClick={checkAppUpdate} disabled={busy}><RotateCw size={16}/> {t('checkAppUpdate')}</button>{state.update?.status === 'available' && <button className="secondary" onClick={() => api.openUpdatePage()}><ExternalLink size={16}/> {t('viewRelease')}</button>}</div>
+        </div>
         <div className="card language-card">
           <h2><Languages size={18}/> {t('language')}</h2>
           <select value={language} onChange={(e) => changeLanguage(e.target.value)}>

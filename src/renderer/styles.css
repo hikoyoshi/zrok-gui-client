@@ -42,6 +42,13 @@ button.chip { background: #111827; color: #bfdbfe; border: 1px solid rgba(59,130
 .pill { padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 800; text-transform: uppercase; }
 .pill.running { color: #052e16; background: #22c55e; }
 .pill.stopped { color: #d4d4d8; background: #3f3f46; }
+.pill.checking { color: #172554; background: #93c5fd; }
+.pill.degraded { color: #450a0a; background: #fca5a5; }
+.pill.repairing { color: #422006; background: #fbbf24; }
+.pill.remote-outage { color: #422006; background: #fbbf24; }
+.health-note { margin: 10px 0 0; padding: 9px 11px; border-left: 3px solid #f59e0b; background: rgba(245,158,11,.10); color: #fde68a; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.health-note.degraded { border-left-color: #ef4444; background: rgba(239,68,68,.10); color: #fecaca; }
+.health-note.remote-outage { border-left-color: #f59e0b; background: rgba(245,158,11,.10); color: #fde68a; }
 .url { color: #86efac; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 pre { white-space: pre-wrap; overflow: auto; max-height: 310px; background: #050505; border: 1px solid #27272a; border-radius: 14px; padding: 14px; color: #d4d4d8; font-size: 12px; line-height: 1.45; }
 .logs pre { min-height: 260px; max-height: 420px; }
@@ -76,6 +83,7 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 310px; background: #050
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; border-radius: 14px; border: 1px solid #27272a; padding: 12px 14px; color: #e5e7eb; background: rgba(24,24,27,.85); }
 .notice.good { border-color: rgba(34,197,94,.35); }
 .notice.bad { border-color: rgba(239,68,68,.45); }
+.notice.update-notice { border-color: rgba(59,130,246,.45); background: rgba(17,24,39,.94); }
 .notice-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .link-button { background: transparent; color: #93c5fd; padding: 0 0 0 8px; border: 0; box-shadow: none; }
 .notice-close { width: 24px; height: 24px; padding: 0; border-radius: 50%; background: transparent; color: #a1a1aa; border: 1px solid transparent; font-size: 18px; line-height: 1; }
@@ -84,5 +92,11 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 310px; background: #050
 .account-status.good { background: rgba(34,197,94,.10); border-color: rgba(34,197,94,.35); }
 .account-status.bad { background: rgba(239,68,68,.10); border-color: rgba(239,68,68,.35); }
 .account-status p { margin: 6px 0 0; white-space: pre-wrap; color: #d4d4d8; }
+.update-card .muted { margin-bottom: 12px; }
+.update-status { display: grid; gap: 4px; border: 1px solid #3f3f46; border-radius: 8px; padding: 10px 12px; color: #d4d4d8; overflow-wrap: anywhere; }
+.update-status span { color: #a1a1aa; font-size: 12px; }
+.update-status.available { border-color: rgba(59,130,246,.45); background: rgba(59,130,246,.10); color: #bfdbfe; }
+.update-status.current { border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.08); color: #bbf7d0; }
+.update-status.error { border-color: rgba(239,68,68,.40); background: rgba(239,68,68,.08); color: #fecaca; }
 @media (max-width: 980px) { .hero, .top-grid, .main-grid, .logs-grid, .two-col, .setup-strip { grid-template-columns: 1fr; display: grid; } h1 { font-size: 36px; } .inline-row { flex-direction: column; align-items: stretch; } }
 @media (max-width: 520px) { .app { padding: 18px; } .tabs { width: 100%; overflow-x: auto; } .notice { align-items: flex-start; flex-direction: column; } .notice-actions { width: 100%; justify-content: flex-end; } }

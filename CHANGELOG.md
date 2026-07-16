@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.5 Health policy and portable update notifications
+
+### Fixed
+
+- Public zrok endpoint 5xx and network failures no longer restart a healthy local zrok process.
+- Remote outages use two, five, and fifteen minute probe intervals and require two successful checks before recovery.
+- Automatic restart remains limited to unexpected zrok process exits and missing Private access listeners.
+- Repair attempts remain exponential across short-lived restarts and reset only after a stable five-minute run.
+- Health and recovery desktop notifications are rate-limited per incident.
+
+### Added
+
+- Added automatic daily and manual update checks against this repository's verified latest GitHub Release metadata.
+- Added in-app and desktop notifications when a newer portable version is available.
+- Update actions only open the verified GitHub Release page; the app never downloads or replaces its portable executable.
+- Added English, Traditional Chinese, Simplified Chinese, and Japanese update and remote-outage UI text.
+
+### Verified
+
+- 29 core tests, production renderer build, packaged asset paths, and the live zrok share lifecycle passed.
+- Desktop and 390 px mobile layouts passed without horizontal overflow for update and remote-outage states.
+- The packaged app checked the real GitHub Releases API without downloading an asset.
+- A packaged 503 scenario preserved the existing zrok PID, while a forced process termination produced a new PID through automatic repair.
+
 ## 0.2.2 Public preparation
 
 ### Added
