@@ -1,6 +1,6 @@
 {
   "name": "zrok-desktop",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": false,
   "author": "zrok Desktop contributors",
   "description": "Unofficial third-party React + Electron desktop client for zrok",
@@ -10,7 +10,7 @@
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "build": "vite build",
     "prepare:zrok": "node scripts/fetch-zrok.cjs",
-    "electron:check": "node --check src/main/core.cjs && node --check src/main/main.cjs && node --check src/preload/preload.cjs && node --check scripts/zrok-smoke-test.cjs && node --check scripts/verify-renderer-assets.cjs && node --check scripts/verify-portable-auto-repair.cjs && node --check scripts/fetch-zrok.cjs && node --test tests/core.test.cjs",
+    "electron:check": "node --check src/main/core.cjs && node --check src/main/health.cjs && node --check src/main/main.cjs && node --check src/preload/preload.cjs && node --check scripts/zrok-smoke-test.cjs && node --check scripts/verify-renderer-assets.cjs && node --check scripts/verify-portable-auto-repair.cjs && node --check scripts/fetch-zrok.cjs && node --test tests/*.test.cjs",
     "test:zrok": "npm run prepare:zrok && node scripts/zrok-smoke-test.cjs",
     "test": "npm run electron:check && npm run build && node scripts/verify-renderer-assets.cjs && npm run test:zrok",
     "dist:portable": "npm run prepare:zrok && npm run build && electron-builder --win portable --x64",

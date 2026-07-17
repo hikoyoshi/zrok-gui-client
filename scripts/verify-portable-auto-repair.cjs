@@ -53,8 +53,8 @@ async function connect(page) {
 }
 
 async function main() {
-  const backend = http.createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'text/plain' });
+  const backend = http.createServer((request, response) => {
+    response.writeHead(request.method === 'HEAD' ? 501 : 200, { 'content-type': 'text/plain' });
     response.end('auto-repair-ok');
   });
   await new Promise((resolve, reject) => {
@@ -96,6 +96,19 @@ async function main() {
     if (!oldProfile?.pid) throw new Error('Started profile did not expose a process ID');
     const oldPid = oldProfile.pid;
     console.log('AUTO_REPAIR_OLD_PID', oldPid);
+
+    let healthyProfile;
+    const healthDeadline = Date.now() + 45000;
+    while (Date.now() < healthDeadline) {
+      const state = await evaluate('window.zrokDesktop.getState()');
+      healthyProfile = state.profiles.find((profile) => profile.id === profileId);
+      if (healthyProfile?.lastHealthCheckAt) break;
+      await sleep(1000);
+    }
+    if (!healthyProfile?.lastHealthCheckAt || healthyProfile.healthStatus !== 'healthy') {
+      throw new Error(`GET health probe did not accept the HEAD-501 backend: ${JSON.stringify(healthyProfile)}`);
+    }
+    console.log('BROWSER_COMPATIBLE_HEALTH_OK', `status=${healthyProfile.healthStatus}`, `pid=${healthyProfile.pid}`);
 
     let publicStatus = 0;
     if (oldProfile.url) {

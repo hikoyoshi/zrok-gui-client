@@ -3,8 +3,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
-const http = require('http');
 const https = require('https');
+const { checkHttpEndpoint } = require('./health.cjs');
 const {
   createConfigStore,
   parseShareTokens,
@@ -365,32 +365,6 @@ function checkTcpEndpoint(endpoint, timeoutMs = HEALTH_CHECK_TIMEOUT_MS) {
     socket.once('connect', () => finish({ ok: true }));
     socket.once('timeout', () => finish({ ok: false, reason: 'local-unreachable' }));
     socket.once('error', () => finish({ ok: false, reason: 'local-unreachable' }));
-  });
-}
-
-function checkHttpEndpoint(url, timeoutMs = HEALTH_CHECK_TIMEOUT_MS, classifyGatewayFailure = true) {
-  return new Promise((resolve) => {
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch (_) {
-      resolve({ ok: false, reason: 'public-unreachable' });
-      return;
-    }
-    const client = parsed.protocol === 'http:' ? http : https;
-    const request = client.request(parsed, {
-      method: 'HEAD',
-      headers: { 'user-agent': 'zrok-desktop-health-check/1' }
-    }, (response) => {
-      response.resume();
-      const statusCode = Number(response.statusCode || 0);
-      resolve(classifyGatewayFailure && isServerFailureStatus(statusCode)
-        ? { ok: false, reason: 'gateway-unavailable', statusCode }
-        : { ok: true, statusCode });
-    });
-    request.setTimeout(timeoutMs, () => request.destroy(new Error('Health check timed out')));
-    request.once('error', () => resolve({ ok: false, reason: 'public-unreachable' }));
-    request.end();
   });
 }
 

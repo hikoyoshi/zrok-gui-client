@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.6 Browser-compatible health probes
+
+### Fixed
+
+- Health checks now use HTTP GET, matching normal browser traffic, instead of HEAD.
+- Healthy services that do not implement HEAD no longer trigger false 5xx outage warnings.
+- Health probes stop after receiving response headers, so page bodies are not downloaded.
+
+### Verified
+
+- Added regression coverage for a backend where HEAD returns 501 while GET returns 200.
+- Confirmed genuine GET 503 responses are still reported as service failures.
+
 ## 0.2.5 Health policy and portable update notifications
 
 ### Fixed
