@@ -25,7 +25,7 @@ const mockState = {
   dataDir: 'Browser preview mode',
   zrokCli: { mode: 'bundled', label: 'Using bundled zrok CLI', bundledPath: 'resources/bin/win32-x64/zrok2.exe' },
   runningCount: previewProfiles.length,
-  config: { settings: { zrokBinaryMode: 'bundled', customZrokBinaryPath: '', closeToTray: true, openAtLogin: false, autoRepair: true, checkForUpdates: true, language: '' }, reservedNames: { items: [], lastSyncedAt: null }, profiles: previewProfiles },
+  config: { settings: { zrokBinaryMode: 'bundled', customZrokBinaryPath: '', closeToTray: true, openAtLogin: false, autoRepair: true, checkForUpdates: true, skipZrokInterstitial: false, language: '' }, reservedNames: { items: [], lastSyncedAt: null }, profiles: previewProfiles },
   update: previewUpdate,
   profiles: previewProfiles,
   logs: ['Browser preview mode: open with npm run dev for real zrok controls.']
@@ -47,6 +47,7 @@ const api = window.zrokDesktop || {
   startProfile: async () => ({ ok: true, state: mockState, message: 'Browser preview: started' }),
   stopProfile: async () => ({ ok: true, state: mockState }),
   stopAll: async () => ({ ok: true, state: mockState }),
+  openPublicShare: async (profileId) => ({ ok: true, mode: 'preview', profileId, state: mockState }),
   updateSettings: async (settings) => ({ ok: true, state: { ...mockState, config: { ...mockState.config, settings: { ...mockState.config.settings, ...settings } } } }),
   selectZrokBinary: async () => ({ ok: false, canceled: true, state: mockState }),
   onLog: () => () => {},
@@ -205,6 +206,21 @@ function App() {
     setNotice({ ok: true, text: t('copied') });
   }
 
+  async function openPublicShare(profile) {
+    const response = await run(t('openShare'), () => api.openPublicShare(profile.id), { deferNotice: true });
+    if (response?.ok === false) {
+      setNotice({ ok: false, text: t('openShareFailed') });
+      return response;
+    }
+    const noticeKey = response?.mode === 'embedded'
+      ? 'openedInApp'
+      : response?.mode === 'external'
+        ? 'openedExternally'
+        : 'previewOpened';
+    setNotice({ ok: true, text: t(noticeKey) });
+    return response;
+  }
+
   function editProfile(profile) {
     setForm({ ...emptyForm(), ...profile });
     setActiveTab('services');
@@ -288,7 +304,8 @@ function App() {
             <div className="actions">
               <button onClick={() => run(`${t('start')} ${profile.name}`, () => api.startProfile(profile.id))} disabled={busy || profile.status !== 'stopped'}><Play size={16}/> {t('start')}</button>
               <button className="danger" onClick={() => run(`${t('stop')} ${profile.name}`, () => api.stopProfile(profile.id))} disabled={busy || profile.status === 'stopped'}><Square size={16}/> {t('stop')}</button>
-              {profile.url && <button className="secondary" onClick={() => copy(profile.url)}><Copy size={16}/> {t('copy')}</button>}
+              {profile.type === 'public-service' && profile.url && <button onClick={() => openPublicShare(profile)} disabled={busy || profile.status !== 'running'}><ExternalLink size={16}/> {t('openShare')}</button>}
+              {profile.url && <button className="secondary" onClick={() => copy(profile.url)}><Copy size={16}/> {profile.type === 'public-service' ? t('copyUrl') : t('copy')}</button>}
               <button className="secondary" onClick={() => editProfile(profile)}>{t('edit')}</button>
               <button className="ghost-danger" onClick={() => run(`${t('delete')} ${profile.name}`, () => api.deleteProfile(profile.id))}><Trash2 size={16}/> {t('delete')}</button>
             </div>
@@ -326,6 +343,7 @@ function App() {
         {settings.customZrokBinaryPath && <p className="muted mono">{t('custom')}：{settings.customZrokBinaryPath}</p>}
         <div className="choice"><label><input type="checkbox" checked={Boolean(settings.openAtLogin)} onChange={(e) => run(e.target.checked ? t('openLoginOn') : t('openLoginOff'), () => api.updateSettings({ openAtLogin: e.target.checked }))}/> {t('openAtLogin')}</label><p className="hint">{t('openAtLoginHint')}</p></div>
         <div className="choice"><label><input type="checkbox" checked={settings.autoRepair !== false} onChange={(e) => run(e.target.checked ? t('autoRepairOn') : t('autoRepairOff'), () => api.updateSettings({ autoRepair: e.target.checked }))}/> {t('autoRepair')}</label><p className="hint">{t('autoRepairHint')}</p></div>
+        <div className="choice"><label><input type="checkbox" checked={settings.skipZrokInterstitial === true} onChange={(e) => run(e.target.checked ? t('skipInterstitialOn') : t('skipInterstitialOff'), () => api.updateSettings({ skipZrokInterstitial: e.target.checked }))}/> {t('skipZrokInterstitial')}</label><p className="hint">{t('skipZrokInterstitialHint')}</p></div>
         <div className="actions"><button className="secondary" onClick={() => run(t('selectZrok'), () => api.selectZrokBinary())}>{t('chooseFile')}</button><button onClick={() => run(t('zrokVersion'), () => api.version())}>{t('checkVersion')}</button></div>
       </div>
       <div className="settings-stack">

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.7 Secure share viewer and token redaction
+
+### Security
+
+- Private `zrok enable` and `access private` tokens are redacted from logs, diagnostics, summaries, and portable verifier output.
+- Private verification output uses safe status summaries and never serializes token-bearing command responses.
+- Public share URLs are validated as exact HTTPS single-label `*.shares.zrok.io` hosts with no credentials, custom ports, nested labels, or IDNA lookalikes.
+- Embedded public-share viewers use isolated non-persistent sessions with popup, permission, download, and cross-origin navigation restrictions.
+
+### Added
+
+- Added a default-off App-owned embedded viewer option for Public shares.
+- Added separate Open share and Copy URL actions with explicit browser-warning boundary text.
+- Added English, Traditional Chinese, Simplified Chinese, and Japanese UI strings for the new viewer flow.
+
+### Verified
+
+- 38 core tests, syntax checks, renderer build, packaged asset checks, and Windows x64 portable packaging passed.
+- Packaged 0.2.7 CDP verification confirmed renderer loading, strict viewer settings, invalid profile rejection, and packaged manifest version 0.2.7.
+- Private provider/access, public functional, persistence, auto-repair, and embedded viewer E2E flows passed with test resources cleaned up.
+- Smoke verification correlates backend cleanup to the owner-scoped share row and never deletes by public URL label.
+- Smoke diagnostics redact share hosts, tokens, and token-bearing command errors.
+
 ## 0.2.6 Browser-compatible health probes
 
 ### Fixed
@@ -36,6 +59,22 @@
 - Desktop and 390 px mobile layouts passed without horizontal overflow for update and remote-outage states.
 - The packaged app checked the real GitHub Releases API without downloading an asset.
 - A packaged 503 scenario preserved the existing zrok PID, while a forced process termination produced a new PID through automatic repair.
+
+## 0.2.3 Automatic connection repair
+
+### Added
+
+- Added an automatic repair setting, enabled by default.
+- Added 60-second service health checks with a 15-second startup grace period.
+- zrok is restarted after three consecutive repairable failures, using exponential retry delays capped at five minutes.
+- Unexpected zrok process exits are detected and restarted automatically.
+- Service cards now show checking, connection issue, and repairing states in all four interface languages.
+
+### Safety
+
+- Local backend failures are reported without restarting zrok, preventing reconnect loops when the local app itself is unavailable or returns 502/503/504.
+- Manual stop, stop all, profile deletion, disabling automatic repair, and app exit cancel pending repairs.
+- Health checks do not overlap, and sleep/resume triggers a delayed recheck.
 
 ## 0.2.2 Public preparation
 

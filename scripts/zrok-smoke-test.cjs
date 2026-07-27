@@ -9,9 +9,26 @@ const target = `127.0.0.1:${port}`;
 
 function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
+function extractOwnerScopedShareTokens(listText, target) {
+  const found = new Set();
+  for (const line of listText.split(/\r?\n/)) {
+    if (!line.includes(target)) continue;
+    const cells = line.split(/[│|]/).map((cell) => cell.trim()).filter(Boolean);
+    const shareToken = cells[0];
+    if (/^[a-zA-Z0-9._-]{6,}$/.test(shareToken)) found.add(shareToken);
+  }
+  return Array.from(found);
+}
+
+function redactSmokeText(value) {
+  return String(value || '')
+    .replace(/\b[a-z0-9._-]{8,}\.shares\.zrok\.io\b/gi, '[REDACTED_HOST]')
+    .replace(/\b[a-z0-9._-]{8,}\b/gi, '[REDACTED]');
+}
+
 async function main() {
   const version = spawnSync(zrok, ['version'], { encoding: 'utf8' });
-  if (version.status !== 0) throw new Error(`zrok version failed: ${version.stderr}`);
+  if (version.status !== 0) throw new Error(`zrok version failed: ${redactSmokeText(version.stderr)}`);
   console.log('VERSION_OK', version.stdout.split('\n').filter(Boolean).slice(-1)[0]);
 
   const server = http.createServer((req, res) => {
@@ -33,8 +50,8 @@ async function main() {
   await wait(12000);
   const started = !share.killed && share.exitCode === null;
   console.log('SHARE_PROCESS_RUNNING', started, 'pid=' + share.pid);
-  console.log('SHARE_OUTPUT_HEAD', output.replace(/\s+/g, ' ').slice(0, 500));
-  if (!started) throw new Error('zrok share did not stay running. Output: ' + output);
+  console.log('SHARE_OUTPUT_HEAD', redactSmokeText(output).replace(/\s+/g, ' ').slice(0, 500));
+  if (!started) throw new Error(`zrok share did not stay running. Output: ${redactSmokeText(output)}`);
 
   const tokenMatch = output.match(/([a-z0-9]{8,})\.shares\.zrok\.io/i);
   const shareToken = tokenMatch ? tokenMatch[1] : null;
@@ -46,26 +63,17 @@ async function main() {
   if (!tokensToDelete.length) {
     const listed = spawnSync(zrok, ['list', 'shares'], { encoding: 'utf8' });
     const listText = `${listed.stdout || ''}\n${listed.stderr || ''}`;
-    const re = /\b([a-z0-9]{8,})\.shares\.zrok\.io\b/gi;
-    const found = new Set();
-    let match;
-    while ((match = re.exec(listText))) {
-      const lineStart = Math.max(0, match.index - 240);
-      const lineEnd = Math.min(listText.length, match.index + 240);
-      const context = listText.slice(lineStart, lineEnd);
-      if (context.includes(target)) found.add(match[1]);
-    }
-    tokensToDelete = Array.from(found);
-    console.log('DELETE_SHARE_FALLBACK_TOKENS', tokensToDelete.join(',') || 'none');
+    tokensToDelete = extractOwnerScopedShareTokens(listText, target);
+    console.log('DELETE_SHARE_FALLBACK_COUNT', tokensToDelete.length);
   }
 
   for (const token of tokensToDelete) {
     const deleted = spawnSync(zrok, ['delete', 'share', token], { encoding: 'utf8' });
     if (deleted.status === 0) {
-      console.log('DELETE_SHARE_OK', token);
+      console.log('DELETE_SHARE_OK', '[REDACTED]');
     } else {
-      console.log('DELETE_SHARE_FAILED', token, (deleted.stderr || deleted.stdout).replace(/\s+/g, ' ').slice(0, 300));
-      throw new Error(`Failed to delete backend share ${token}`);
+      console.log('DELETE_SHARE_FAILED', '[REDACTED]', redactSmokeText(deleted.stderr || deleted.stdout).replace(/\s+/g, ' ').slice(0, 300));
+      throw new Error('Failed to delete the owner-scoped backend share.');
     }
   }
 
@@ -77,7 +85,11 @@ async function main() {
   console.log('STOP_OK');
 }
 
-main().catch((err) => {
-  console.error('SMOKE_TEST_FAILED', err.stack || err.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('SMOKE_TEST_FAILED', err.stack || err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { extractOwnerScopedShareTokens, redactSmokeText };

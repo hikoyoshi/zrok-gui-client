@@ -15,7 +15,8 @@ const DEFAULT_CONFIG = {
     lastNotifiedUpdateVersion: '',
     zrokBinaryMode: 'bundled',
     customZrokBinaryPath: '',
-    language: ''
+    language: '',
+    skipZrokInterstitial: false
   },
   reservedNames: {
     items: [],
@@ -51,6 +52,60 @@ function validateShareToken(token) {
   return { ok: true, value };
 }
 
+const ZROK_SHARE_SUFFIX = '.shares.zrok.io';
+const ZROK_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isSafeAsciiUrlInput(value) {
+  return !/[\u0000-\u001f\u007f-\u009f]/.test(value) && !/[^\x00-\x7f]/.test(value);
+}
+
+function validateZrokShareHostname(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (!host.endsWith(ZROK_SHARE_SUFFIX)) return { ok: false, error: 'Host is not a zrok public share.' };
+  const label = host.slice(0, -ZROK_SHARE_SUFFIX.length);
+  if (!label || label.includes('.') || label.startsWith('xn--') || !ZROK_LABEL_PATTERN.test(label)) {
+    return { ok: false, error: 'Host must contain exactly one safe zrok share label.' };
+  }
+  return { ok: true, host, label };
+}
+
+function validateZrokShareUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw || !isSafeAsciiUrlInput(raw)) return { ok: false, error: 'Share URL must be a non-empty ASCII URL.' };
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (_) {
+    return { ok: false, error: 'Share URL is malformed.' };
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return { ok: false, error: 'Share URL must use HTTPS without credentials or a non-default port.' };
+  }
+  const host = validateZrokShareHostname(parsed.hostname);
+  if (!host.ok) return host;
+  return { ok: true, url: parsed.toString(), host: host.host, label: host.label };
+}
+
+function shouldUseEmbeddedZrokViewer(settings) {
+  return settings?.skipZrokInterstitial === true;
+}
+
+function shouldAttachZrokInterstitialHeader(requestUrl, trustedHost, enabled) {
+  if (enabled !== true) return false;
+  const trusted = validateZrokShareHostname(trustedHost);
+  if (!trusted.ok) return false;
+  const raw = String(requestUrl || '');
+  if (!raw || !isSafeAsciiUrlInput(raw)) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (_) {
+    return false;
+  }
+  if (!['https:', 'wss:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.port) return false;
+  return parsed.hostname.toLowerCase() === trusted.host;
+}
+
 function parseShareTokens(text) {
   const normalized = String(text || '').replace(/\\\\n/g, '\n').replace(/\\n/g, '\n');
   const tokens = new Set();
@@ -77,7 +132,7 @@ function parseShareTableTokens(text, profile = {}) {
 function sanitizeSensitiveText(text) {
   return String(text || '')
     .replace(/(enable\s+)[^\s]+/gi, '$1****')
-    .replace(/(zrok2?\s+access\s+private\s+)[a-zA-Z0-9_-]{6,}\b/gi, '$1****')
+    .replace(/(access\s+private\s+)[a-zA-Z0-9_-]{6,}\b/gi, '$1****')
     .replace(/((?:delete\s+share|backend\s+share|share\s+token|private\s+token)\s*[:=]?\s+)[a-zA-Z0-9_-]{6,}\b/gi, '$1****');
 }
 
@@ -229,10 +284,15 @@ function buildZrokArgs(profile) {
 }
 
 function ensureConfigShape(config) {
+  const incomingSettings = (config && config.settings) || {};
   return {
     ...DEFAULT_CONFIG,
     ...(config || {}),
-    settings: { ...DEFAULT_CONFIG.settings, ...((config && config.settings) || {}) },
+    settings: {
+      ...DEFAULT_CONFIG.settings,
+      ...incomingSettings,
+      skipZrokInterstitial: incomingSettings.skipZrokInterstitial === true
+    },
     reservedNames: {
       ...DEFAULT_CONFIG.reservedNames,
       ...((config && config.reservedNames) || {}),
@@ -322,6 +382,9 @@ module.exports = {
   validateReservedName,
   validateTarget,
   validateShareToken,
+  validateZrokShareUrl,
+  shouldUseEmbeddedZrokViewer,
+  shouldAttachZrokInterstitialHeader,
   parseShareTokens,
   parseShareTableTokens,
   sanitizeSensitiveText,
@@ -339,5 +402,6 @@ module.exports = {
   normalizeReservedNameItems,
   createProfile,
   buildZrokArgs,
+  ensureConfigShape,
   createConfigStore
 };

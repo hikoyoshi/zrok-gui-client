@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, Notification, powerMonitor, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, Notification, powerMonitor, shell, session } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -21,7 +21,10 @@ const {
   isRepairableHealthReason,
   remoteProbeBackoffMs,
   compareVersions,
-  parseGitHubRelease
+  parseGitHubRelease,
+  validateZrokShareUrl,
+  shouldUseEmbeddedZrokViewer,
+  shouldAttachZrokInterstitialHeader
 } = require('./core.cjs');
 
 const HEALTH_CHECK_INTERVAL_MS = 60000;
@@ -57,6 +60,8 @@ let mainWindow = null;
 let tray = null;
 let logBuffer = [];
 const activeShares = new Map();
+const embeddedViewers = new Set();
+let viewerSequence = 0;
 const desiredProfiles = new Set();
 const repairStates = new Map();
 const repairAttempts = new Map();
@@ -550,6 +555,126 @@ function getState() {
   };
 }
 
+function isMainWindowSender(event) {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents);
+}
+
+function isSameViewerOrigin(value, trustedHost) {
+  const validated = validateZrokShareUrl(value);
+  if (!validated.ok || validated.host !== trustedHost) return false;
+  try {
+    return new URL(validated.url).origin === `https://${trustedHost}`;
+  } catch (_) {
+    return false;
+  }
+}
+
+function unregisterEmbeddedViewer(record) {
+  if (!record || record.cleaned) return;
+  record.enabled = false;
+  record.cleaned = true;
+  embeddedViewers.delete(record);
+  try {
+    record.viewerSession.webRequest.onBeforeSendHeaders(null);
+    record.viewerSession.removeAllListeners('will-download');
+    record.viewerSession.setPermissionRequestHandler(null);
+    record.viewerSession.setPermissionCheckHandler(null);
+  } catch (_) {}
+  try {
+    Promise.resolve(record.viewerSession.clearCache()).catch(() => {});
+    Promise.resolve(record.viewerSession.clearStorageData()).catch(() => {});
+  } catch (_) {}
+}
+
+function closeEmbeddedViewer(record) {
+  if (!record) return;
+  record.enabled = false;
+  unregisterEmbeddedViewer(record);
+  if (record.window && !record.window.isDestroyed()) record.window.close();
+}
+
+function closeAllEmbeddedViewers() {
+  for (const record of Array.from(embeddedViewers)) closeEmbeddedViewer(record);
+}
+
+async function createEmbeddedZrokViewer(validatedUrl) {
+  const partition = `zrok-viewer-${process.pid}-${++viewerSequence}`;
+  const viewerSession = session.fromPartition(partition, { cache: false });
+  const record = {
+    id: partition,
+    viewerSession,
+    trustedHost: validatedUrl.host,
+    enabled: true,
+    cleaned: false,
+    ready: false,
+    window: null
+  };
+  let viewer;
+  try {
+    viewer = new BrowserWindow({
+      width: 1100,
+      height: 760,
+      title: `zrok Share — ${validatedUrl.host}`,
+      autoHideMenuBar: true,
+      backgroundColor: '#09090b',
+      webPreferences: {
+        session: viewerSession,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false
+      }
+    });
+    record.window = viewer;
+    embeddedViewers.add(record);
+
+    const headerListener = (details, callback) => {
+      const webContentsId = record.window?.webContents?.id;
+      const isExactViewer = details?.webContentsId === webContentsId;
+      const isDocument = details?.resourceType === 'mainFrame';
+      const isOrdinaryWebSocket = details?.resourceType === 'webSocket';
+      const allowedResource = isDocument || isOrdinaryWebSocket;
+      const allowed = record.enabled && isExactViewer && allowedResource
+        && shouldAttachZrokInterstitialHeader(details?.url, record.trustedHost, record.enabled);
+      if (!allowed) {
+        callback({ requestHeaders: details?.requestHeaders || {} });
+        return;
+      }
+      const requestHeaders = { ...(details.requestHeaders || {}) };
+      for (const key of Object.keys(requestHeaders)) {
+        if (key.toLowerCase() === 'skip_zrok_interstitial') delete requestHeaders[key];
+      }
+      requestHeaders.skip_zrok_interstitial = '1';
+      callback({ requestHeaders });
+    };
+    record.headerListener = headerListener;
+    viewerSession.webRequest.onBeforeSendHeaders(headerListener);
+    viewerSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    viewerSession.setPermissionCheckHandler(() => false);
+    viewerSession.on('will-download', (event) => event.preventDefault());
+
+    viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const denyCrossOriginNavigation = (details) => {
+      if (!isSameViewerOrigin(details?.url, record.trustedHost)) details.preventDefault();
+    };
+    viewer.webContents.on('will-navigate', denyCrossOriginNavigation);
+    viewer.webContents.on('will-redirect', denyCrossOriginNavigation);
+    viewer.webContents.on('did-finish-load', () => { record.ready = true; });
+    viewer.webContents.on('did-fail-load', (_event, _errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame && !record.ready) closeEmbeddedViewer(record);
+    });
+    viewer.on('closed', () => unregisterEmbeddedViewer(record));
+
+    await viewer.loadURL(validatedUrl.url);
+    return { window: viewer, record };
+  } catch (_) {
+    closeEmbeddedViewer(record);
+    throw new Error('Embedded share viewer could not be opened.');
+  }
+}
+
 function describeOverview(result) {
   const text = `${result.stdout || ''}\n${result.stderr || ''}`.trim();
   if (!result.ok) return { enabled: false, label: '尚未啟用或檢查失敗', message: text || 'zrok 尚未啟用，請貼上 enable token 後啟用。' };
@@ -854,6 +979,7 @@ function requestQuitAfterCleanup() {
   stopUpdateChecks();
   quitCleanupPromise = (async () => {
     try {
+      closeAllEmbeddedViewers();
       await stopAllShares();
     } catch (err) {
       addLog(`Quit cleanup failed: ${err.message}`);
@@ -940,15 +1066,48 @@ ipcMain.handle('profile:delete', async (_event, id) => {
 ipcMain.handle('share:startProfile', async (_event, id) => startProfile(id));
 ipcMain.handle('share:stopProfile', async (_event, id) => stopProfile(id));
 ipcMain.handle('share:stopAll', async () => stopAllShares());
+ipcMain.handle('share:open-public', async (event, id) => {
+  if (!isMainWindowSender(event) || typeof id !== 'string' || !id.trim()) {
+    return { ok: false, error: 'Public share request was not authorized.' };
+  }
+  const profile = configStore.read().profiles.find((item) => item.id === id);
+  if (!profile || profile.type !== 'public-service') return { ok: false, error: 'Public profile was not found.' };
+  const runtime = activeShares.get(id);
+  if (!runtime || runtime.child.exitCode !== null) return { ok: false, error: 'Public profile is not running.' };
+  const runtimeProfile = profileRuntime(profile);
+  const validated = validateZrokShareUrl(runtimeProfile.url);
+  if (!validated.ok) return { ok: false, error: 'Public share URL is not trusted.' };
+
+  if (!shouldUseEmbeddedZrokViewer(configStore.read().settings)) {
+    try {
+      await shell.openExternal(validated.url);
+      return { ok: true, mode: 'external', host: validated.host };
+    } catch (_) {
+      return { ok: false, error: 'Could not open the public share externally.' };
+    }
+  }
+
+  try {
+    await createEmbeddedZrokViewer(validated);
+    return { ok: true, mode: 'embedded', host: validated.host };
+  } catch (_) {
+    return { ok: false, error: 'Could not open the embedded public share viewer.' };
+  }
+});
 ipcMain.handle('settings:update', async (_event, settings) => {
-  const updated = configStore.updateSettings(settings || {});
-  if (Object.prototype.hasOwnProperty.call(settings || {}, 'openAtLogin')) {
+  const incomingSettings = settings || {};
+  if (Object.prototype.hasOwnProperty.call(incomingSettings, 'skipZrokInterstitial')
+    && incomingSettings.skipZrokInterstitial !== true) {
+    closeAllEmbeddedViewers();
+  }
+  const updated = configStore.updateSettings(incomingSettings);
+  if (Object.prototype.hasOwnProperty.call(incomingSettings, 'openAtLogin')) {
     applyOpenAtLogin(updated.openAtLogin);
   }
-  if (Object.prototype.hasOwnProperty.call(settings || {}, 'autoRepair')) {
+  if (Object.prototype.hasOwnProperty.call(incomingSettings, 'autoRepair')) {
     reconcileAutoRepairSetting(updated.autoRepair !== false);
   }
-  if (Object.prototype.hasOwnProperty.call(settings || {}, 'checkForUpdates')) {
+  if (Object.prototype.hasOwnProperty.call(incomingSettings, 'checkForUpdates')) {
     if (updated.checkForUpdates !== false) setTimeout(() => checkForAppUpdate(), 250);
     else updateState = { ...updateState, status: 'idle', error: '' };
   }

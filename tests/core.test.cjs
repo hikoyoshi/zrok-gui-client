@@ -23,8 +23,18 @@ const {
   isRepairableHealthReason,
   remoteProbeBackoffMs,
   compareVersions,
-  parseGitHubRelease
+  parseGitHubRelease,
+  ensureConfigShape,
+  validateZrokShareUrl,
+  shouldUseEmbeddedZrokViewer,
+  shouldAttachZrokInterstitialHeader
 } = require('../src/main/core.cjs');
+const {
+  containsToken,
+  safeDiagnosticText,
+  safeError,
+  safeResultSummary
+} = require('../scripts/verify-portable-private.cjs');
 
 test('validateReservedName accepts safe zrok names', () => {
   assert.deepEqual(validateReservedName('my-demo-123'), { ok: true, value: 'my-demo-123' });
@@ -91,6 +101,119 @@ test('sanitizeSensitiveText masks enable and private share tokens', () => {
   assert.equal(sanitized.includes('private-token-456'), false);
   assert.match(sanitized, /enable \*{4}/i);
   assert.match(sanitized, /access private \*{4}/i);
+});
+
+test('sanitizeSensitiveText masks private tokens by command semantics across production log shapes', () => {
+  const cases = [
+    ['zrok2 access private FAKE_PRIVATE_TOKEN_123', 'FAKE_PRIVATE_TOKEN_123'],
+    ['zrok2.exe access private FAKE_PRIVATE_TOKEN_124', 'FAKE_PRIVATE_TOKEN_124'],
+    ['CUSTOM-ZROK.EXE access private FAKE_PRIVATE_TOKEN_125', 'FAKE_PRIVATE_TOKEN_125'],
+    ['Starting profile "demo": zrok2.exe access private FAKE_PRIVATE_TOKEN_126 --bind 127.0.0.1:9191', 'FAKE_PRIVATE_TOKEN_126'],
+    ['CUSTOM-ZROK.EXE ACCESS PRIVATE Fake_Private_Token_127 --bind 127.0.0.1:9191', 'Fake_Private_Token_127'],
+    ['access private FAKE_PRIVATE_TOKEN_128 --bind 127.0.0.1:9191', 'FAKE_PRIVATE_TOKEN_128'],
+    ['first access private FAKE_PRIVATE_TOKEN_129 then access private FAKE_PRIVATE_TOKEN_130', 'FAKE_PRIVATE_TOKEN_129'],
+    ['diagnostic line one\nCUSTOM-ZROK.EXE access private FAKE_PRIVATE_TOKEN_131\ndiagnostic line three', 'FAKE_PRIVATE_TOKEN_131']
+  ];
+
+  for (const [text, token] of cases) {
+    const sanitized = sanitizeSensitiveText(text);
+    assert.equal(sanitized.includes(token), false, `token leaked for: ${text}`);
+    assert.match(sanitized, /access private \*{4}/i, `command was not masked for: ${text}`);
+  }
+
+  const bound = sanitizeSensitiveText('CUSTOM-ZROK.EXE access private FAKE_PRIVATE_TOKEN_132 --bind 127.0.0.1:9191');
+  assert.match(bound, /--bind 127\.0\.0\.1:9191/);
+  assert.equal(sanitizeSensitiveText(bound), bound, 'sanitizer must be idempotent');
+});
+
+test('sanitizeSensitiveText preserves public commands and existing secret redaction cases', () => {
+  const publicText = 'zrok2.exe access public PUBLIC_ENDPOINT_TOKEN --bind 127.0.0.1:9191';
+  assert.equal(sanitizeSensitiveText(publicText), publicText);
+
+  const text = 'zrok enable enable-token-133 delete share DELETE_TOKEN_134 backend share BACKEND_TOKEN_135 share token SHARE_TOKEN_136 private token PRIVATE_TOKEN_137';
+  const sanitized = sanitizeSensitiveText(text);
+  for (const token of ['enable-token-133', 'DELETE_TOKEN_134', 'BACKEND_TOKEN_135', 'SHARE_TOKEN_136', 'PRIVATE_TOKEN_137']) {
+    assert.equal(sanitized.includes(token), false, `existing token leaked: ${token}`);
+  }
+});
+
+test('private verifier emits token-safe summaries and diagnostics', () => {
+  const token = 'REAL_PRIVATE_TOKEN_987654';
+  const result = { ok: true, pid: 4321, stdout: `zrok2.exe access private ${token}` };
+  const summary = safeResultSummary(result, token);
+  assert.deepEqual(summary, { ok: true, hasToken: true, pid: 4321 });
+  assert.equal(containsToken(summary, token), false);
+  assert.equal(JSON.stringify(summary).includes(token), false);
+  assert.equal(safeDiagnosticText(`provider failed with ${token}`, token).includes(token), false);
+  assert.equal(safeError(new Error(`access output included ${token}`), token).includes(token), false);
+});
+
+test('validateZrokShareUrl accepts only the app-owned public share URL shape', () => {
+  for (const value of [
+    'https://abc123xyz9.shares.zrok.io/',
+    'https://my-demo.shares.zrok.io/path?query=1',
+    'https://MY-DEMO.shares.zrok.io/path?query=1'
+  ]) {
+    const result = validateZrokShareUrl(value);
+    assert.equal(result.ok, true, value);
+    assert.equal(result.host, new URL(value).hostname);
+  }
+  assert.equal(validateZrokShareUrl('https://MY-DEMO.shares.zrok.io/path').host, 'my-demo.shares.zrok.io');
+});
+
+test('validateZrokShareUrl rejects unsafe schemes, hosts, credentials, ports, and lookalikes', () => {
+  const invalid = [
+    'http://abc123xyz9.shares.zrok.io/',
+    'file:///C:/secret.txt',
+    'javascript:alert(1)',
+    'data:text/html,hello',
+    'https://user:pass@abc123xyz9.shares.zrok.io/',
+    'https://abc123xyz9.shares.zrok.io:444/',
+    'https://shares.zrok.io/',
+    'https://foo.bar.shares.zrok.io/',
+    'https://foo.shares.zrok.io.evil.example/',
+    'https://evil.example/?next=foo.shares.zrok.io',
+    'https://foo.shares.zrok.io\u0000/',
+    'https://ｅｖｉｌ.shares.zrok.io/',
+    'https://xn--evil-9ta.shares.zrok.io/',
+    '//foo.shares.zrok.io/path',
+    'not a URL'
+  ];
+  for (const value of invalid) assert.equal(validateZrokShareUrl(value).ok, false, value);
+});
+
+test('interstitial setting is default-off and only strict true enables embedded viewer', () => {
+  assert.equal(shouldUseEmbeddedZrokViewer({}), false);
+  assert.equal(shouldUseEmbeddedZrokViewer({ skipZrokInterstitial: false }), false);
+  assert.equal(shouldUseEmbeddedZrokViewer({ skipZrokInterstitial: 'true' }), false);
+  assert.equal(shouldUseEmbeddedZrokViewer({ skipZrokInterstitial: 1 }), false);
+  assert.equal(shouldUseEmbeddedZrokViewer({ skipZrokInterstitial: null }), false);
+  assert.equal(shouldUseEmbeddedZrokViewer({ skipZrokInterstitial: true }), true);
+  assert.equal(ensureConfigShape({ settings: {} }).settings.skipZrokInterstitial, false);
+  assert.equal(ensureConfigShape({ settings: { skipZrokInterstitial: true } }).settings.skipZrokInterstitial, true);
+  assert.equal(ensureConfigShape({ settings: { skipZrokInterstitial: 'true' } }).settings.skipZrokInterstitial, false);
+});
+
+test('interstitial header policy allows only exact trusted HTTPS and ordinary WSS hosts', () => {
+  const trusted = 'my-demo.shares.zrok.io';
+  assert.equal(shouldAttachZrokInterstitialHeader('https://my-demo.shares.zrok.io/', trusted, true), true);
+  assert.equal(shouldAttachZrokInterstitialHeader('wss://my-demo.shares.zrok.io/socket', trusted, true), true);
+  for (const value of [
+    'https://my-demo.shares.zrok.io/',
+    'wss://my-demo.shares.zrok.io/socket',
+    'https://evil-my-demo.shares.zrok.io/',
+    'https://my-demo.shares.zrok.io.evil.example/',
+    'https://other-demo.shares.zrok.io/',
+    'http://my-demo.shares.zrok.io/',
+    'ws://my-demo.shares.zrok.io/socket',
+    'https://user:pass@my-demo.shares.zrok.io/',
+    'https://my-demo.shares.zrok.io:444/',
+    'https://example.com/'
+  ]) {
+    const expected = value === 'https://my-demo.shares.zrok.io/' || value === 'wss://my-demo.shares.zrok.io/socket';
+    assert.equal(shouldAttachZrokInterstitialHeader(value, trusted, true), expected, value);
+    assert.equal(shouldAttachZrokInterstitialHeader(value, trusted, false), false, `disabled: ${value}`);
+  }
 });
 
 test('isSafeRetryCommand allows reads and idempotent deletes but not creates', () => {

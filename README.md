@@ -10,6 +10,12 @@ An unofficial third-party desktop client for zrok, built with React, Electron, a
 >
 > This project is not affiliated with or endorsed by NetFoundry, OpenZiti, or the zrok project.
 
+## Current Release / 目前版本
+
+目前版本為 **0.2.7**。請從 [GitHub Releases](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.7) 下載 Windows x64 portable release，並依 release notes 核對 checksum。
+
+The current release is **0.2.7**. Download the Windows x64 portable release from [GitHub Releases](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.7) and verify its checksum against the release notes.
+
 ## Features / 功能
 
 - Windows x64 portable application / Windows x64 免安裝 portable application
@@ -32,6 +38,10 @@ An unofficial third-party desktop client for zrok, built with React, Electron, a
 - Remote zrok outages do not trigger restart loops; process exits and Private listener failures can be repaired automatically
 - 每日與手動檢查 GitHub Release 更新，只通知而不自動下載或取代 EXE
 - Daily and manual GitHub Release update checks notify only and never replace the portable EXE
+- Public share 可選擇使用 App 內嵌 viewer；viewer 預設關閉，且只允許可信的 HTTPS `*.shares.zrok.io` host
+- Public shares can optionally open in an app-owned embedded viewer; it is disabled by default and accepts only trusted HTTPS `*.shares.zrok.io` hosts
+- 內嵌 viewer 預設拒絕 permission、download、popup 與跨來源導覽
+- The embedded viewer rejects permissions, downloads, popups, and cross-origin navigation by default
 
 ## Download and Run / 下載與啟動
 
@@ -86,6 +96,16 @@ A Public profile requires:
 啟動後，App 會顯示 zrok public URL。停止 profile 時，App 會先結束本機 process，再只清理與該 profile 對應的 backend share。
 
 After startup, the app displays the zrok public URL. When a profile is stopped, the app terminates its local process and cleans up only the backend share associated with that profile.
+
+## Public Share Viewer / Public 分享 viewer
+
+Public share 的 App 內嵌 viewer 是 optional，且設定預設關閉。啟用後，App 只接受 HTTPS、單一 ASCII label 的 `*.shares.zrok.io` URL；不接受 credentials、巢狀 host、custom port 或 Unicode／punycode lookalike。
+
+The app-owned embedded viewer is optional and disabled by default. When enabled, it accepts only HTTPS `*.shares.zrok.io` URLs with a single ASCII label; credentials, nested hosts, custom ports, and Unicode/punycode lookalikes are rejected.
+
+內嵌 viewer 使用獨立、非持久化的 session，預設拒絕 permission request、download、popup／新視窗與跨來源導覽。外部瀏覽器或 Telegram 中可能出現的 zrok warning/interstitial，不會被宣稱為已移除。
+
+The embedded viewer uses an isolated, non-persistent session and rejects permission requests, downloads, popups/new windows, and cross-origin navigation by default. Warnings or interstitials shown by an external browser or Telegram are not claimed to be removed.
 
 ## Reserved Names / 固定網址
 

@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('zrokDesktop', {
   startProfile: (id) => ipcRenderer.invoke('share:startProfile', id),
   stopProfile: (id) => ipcRenderer.invoke('share:stopProfile', id),
   stopAll: () => ipcRenderer.invoke('share:stopAll'),
+  openPublicShare: (profileId) => ipcRenderer.invoke('share:open-public', profileId),
   updateSettings: (settings) => ipcRenderer.invoke('settings:update', settings),
   selectZrokBinary: () => ipcRenderer.invoke('settings:selectZrokBinary'),
 
