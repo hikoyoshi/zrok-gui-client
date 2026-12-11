@@ -1,6 +1,6 @@
 {
   "name": "zrok-desktop",
-  "version": "0.2.9-rc.2",
+  "version": "0.2.9-rc.3",
   "private": false,
   "author": "zrok Desktop contributors",
   "description": "Unofficial third-party React + Electron desktop client for zrok",
@@ -14,7 +14,8 @@
     "test:zrok": "npm run prepare:zrok && node scripts/zrok-smoke-test.cjs",
     "test": "npm run electron:check && npm run build && node scripts/verify-renderer-assets.cjs && npm run test:zrok",
     "dist:portable": "npm run prepare:zrok && npm run build && electron-builder --win portable --x64",
-    "release:zip": "node scripts/create-release-zip.cjs"
+    "release:zip": "node scripts/create-release-zip.cjs",
+    "release:sign": "node scripts/sign-update.cjs"
   },
   "dependencies": {
     "lucide-react": "latest",

@@ -201,7 +201,6 @@ function App() {
   }
 
   async function checkAppUpdate() {
-    setBusy(true);
     try {
       const response = await api.checkForUpdates();
       if (response?.state) setState(response.state);
@@ -213,9 +212,23 @@ function App() {
     } catch (err) {
       setNotice({ ok: false, text: t('updateCheckFailed') });
       return { ok: false, error: err.message };
-    } finally {
-      setBusy(false);
     }
+  }
+
+  const update = state.update || {};
+  const updating = update.installing || update.status === 'checking' || update.phase === 'downloading';
+  const ready = update.phase === 'ready';
+  const installBlocked = update.blocked || keepWindow || updating;
+  const updateDetail = update.installing ? t('installing')
+    : update.phase === 'downloading' ? t('downloading') + ' ' + update.percent + '%'
+    : update.phase === 'failed' ? t('updateFailed')
+    : update.phase === 'manual' ? t('updateManual')
+    : ready ? t('ready') : '';
+
+  async function confirmUpdate() {
+    if (!ready || installBlocked || !window.confirm(t('confirmInstall'))) return;
+    const response = await api.installUpdate(update.latestVersion).catch(() => null);
+    if (!response?.ok) setNotice({ ok: false, text: t('updateFailed') });
   }
 
   async function deleteReservedName(item) {
@@ -271,7 +284,10 @@ function App() {
     </section>
 
     <nav className="tabs">{tabs.map((tab) => { const Icon = tab.icon; return <button key={tab.id} className={`tab ${activeTab === tab.id ? 'active' : ''}`} onClick={() => { setActiveTab(tab.id); setNotice(null); }}><Icon size={16}/>{tab.label}</button>; })}</nav>
-    {state.update?.status === 'available' && dismissedUpdateVersion !== state.update.latestVersion && <div className="notice update-notice"><span>{t('updateAvailableVersion', { version: state.update.latestVersion })}</span><span className="notice-actions"><button className="link-button" onClick={() => api.openUpdatePage()}><ExternalLink size={15}/>{t('viewRelease')}</button><button className="notice-close" aria-label={t('closeNotice')} onClick={() => setDismissedUpdateVersion(state.update.latestVersion)}>×</button></span></div>}
+    {update.status === 'available' && activeTab !== 'settings' && dismissedUpdateVersion !== update.latestVersion && <div className="notice update-notice">
+      <span>{t('updateAvailableVersion', { version: update.latestVersion })} {updateDetail}</span>
+      <span className="notice-actions"><button className="link-button" onClick={() => { setActiveTab('settings'); setNotice(null); }}><CircleArrowUp size={15}/>{t('appUpdates')}</button><button className="notice-close" aria-label={t('closeNotice')} onClick={() => setDismissedUpdateVersion(update.latestVersion)}>×</button></span>
+    </div>}
     {notice && activeTab !== 'diagnostics' && <div className={`notice ${notice.ok ? 'good' : 'bad'}`}><span>{notice.text}</span><span className="notice-actions"><button className="link-button" onClick={() => { setActiveTab('diagnostics'); setNotice(null); }}>{t('viewDiagnostics')}</button><button className="notice-close" aria-label={t('closeNotice')} onClick={() => setNotice(null)}>×</button></span></div>}
 
     {activeTab === 'services' && <section className="tab-panel">
@@ -374,12 +390,35 @@ function App() {
         <div className="card update-card">
           <h2><CircleArrowUp size={18}/> {t('appUpdates')}</h2>
           <p className="muted">{t('currentVersion')}：<strong>v{state.update?.currentVersion || '—'}</strong></p>
-          {state.update?.status === 'available' && <div className="update-status available"><strong>{t('updateAvailableVersion', { version: state.update.latestVersion })}</strong><span>{state.update.releaseName}</span></div>}
+          {update.status === 'available' && <div className={`update-status ${update.phase === 'failed' ? 'error' : 'available'}`} role="status">
+            <strong>{t('updateAvailableVersion', { version: update.latestVersion })}</strong>
+            <span>{updateDetail || update.releaseName}</span>
+            {update.phase === 'downloading' && <progress value={update.percent} max="100" aria-label={t('downloading')}/>}
+            {ready && update.blocked && <span>{t('updateBlocked')}</span>}
+            {ready && !update.blocked && keepWindow && <span>{t('updateDraft')}</span>}
+            {ready && settings.updateMode === 'startup' && settings.checkForUpdates && <span>{t('updateStartup')}</span>}
+          </div>}
+          {update.status === 'rollback' && <div className="update-status error">{t('updateRolledBack')}</div>}
           {state.update?.status === 'current' && <div className="update-status current">{t('appUpToDate')}</div>}
           {state.update?.status === 'error' && <div className="update-status error">{t('updateCheckFailed')}</div>}
           {state.update?.status === 'checking' && <div className="update-status checking">{t('checkingUpdates')}</div>}
           <div className="choice"><label><input type="checkbox" checked={settings.checkForUpdates !== false} onChange={(e) => run(e.target.checked ? t('updateChecksOn') : t('updateChecksOff'), () => api.updateSettings({ checkForUpdates: e.target.checked }))}/> {t('automaticUpdateChecks')}</label><p className="hint">{t('updateChecksHint')}</p></div>
-          <div className="actions"><button onClick={checkAppUpdate} disabled={busy}><RotateCw size={16}/> {t('checkAppUpdate')}</button>{state.update?.status === 'available' && <button className="secondary" onClick={() => api.openUpdatePage()}><ExternalLink size={16}/> {t('viewRelease')}</button>}</div>
+          <label htmlFor="update-mode">{t('updateMode')}</label>
+          <select id="update-mode" disabled={busy || update.installing} value={settings.updateMode || 'confirm'} onChange={e => run(t('updateMode'), () => api.updateSettings({ updateMode: e.target.value }))}>
+            <option value="notify">{t('notifyMode')}</option>
+            <option value="confirm">{t('confirmMode')}</option>
+            <option value="startup">{t('startupMode')}</option>
+          </select>
+          <label htmlFor="update-channel">{t('updateChannel')}</label>
+          <select id="update-channel" disabled={busy || update.installing} value={settings.updateChannel || 'stable'} onChange={e => run(t('updateChannel'), () => api.updateSettings({ updateChannel: e.target.value }))}>
+            <option value="stable">{t('stableChannel')}</option>
+            <option value="preview">{t('previewChannel')}</option>
+          </select>
+          <div className="actions">
+            {ready && <button onClick={confirmUpdate} disabled={installBlocked}><CircleArrowUp size={16}/> {t('installUpdate')}</button>}
+            <button className={ready ? 'secondary' : ''} onClick={checkAppUpdate} disabled={busy || updating}><RotateCw size={16}/> {t('checkAppUpdate')}</button>
+            {update.status === 'available' && <button className="secondary" onClick={() => api.openUpdatePage()}><ExternalLink size={16}/> {t('viewRelease')}</button>}
+          </div>
         </div>
         <div className="card language-card">
           <h2><Languages size={18}/> {t('language')}</h2>

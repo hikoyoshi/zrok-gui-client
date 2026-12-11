@@ -3,7 +3,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
-const https = require('https');
+const updater = require('./updater.cjs');
+const { prepareReplacement, acknowledgeReplacement } = require('./portable-install.cjs');
 const { checkHttpEndpoint } = require('./health.cjs');
 const {
   createConfigStore,
@@ -21,7 +22,6 @@ const {
   isRepairableHealthReason,
   remoteProbeBackoffMs,
   compareVersions,
-  parseGitHubRelease,
   validateZrokShareUrl,
   shouldUseEmbeddedZrokViewer,
   shouldAttachZrokInterstitialHeader
@@ -35,7 +35,6 @@ const HEALTH_RECOVERY_THRESHOLD = 2;
 const REPAIR_STABLE_WINDOW_MS = 300000;
 const UPDATE_CHECK_INTERVAL_MS = 86400000;
 const UPDATE_CHECK_POLL_MS = 3600000;
-const UPDATE_CHECK_URL = 'https://api.github.com/repos/hikoyoshi/zrok-gui-client/releases/latest';
 
 function appRootDir() {
   return app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '../..');
@@ -53,6 +52,8 @@ function portableDataPath() {
 }
 
 const portableDataDir = portableDataPath();
+const portableExe = process.platform === 'win32' && app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE;
+const cache = updater.updateCache(path.join(portableDataDir, 'updates'));
 fs.mkdirSync(portableDataDir, { recursive: true });
 app.setPath('userData', path.join(portableDataDir, 'electron-user-data'));
 const configStore = createConfigStore(path.join(portableDataDir, 'config.json'));
@@ -77,6 +78,9 @@ let quitCleanupPromise = null;
 let healthMonitorTimer = null;
 let healthCheckRunning = false;
 let updateCheckTimer = null;
+let updateJob;
+let installing = false;
+let starting = 0;
 let updateState = {
   status: 'idle',
   currentVersion: app.getVersion(),
@@ -94,7 +98,7 @@ if (!gotSingleInstanceLock) {
 }
 
 function restoreMainWindow() {
-  if (!app.isReady() || app.isQuitting) return;
+  if (!app.isReady() || app.isQuitting || installing) return;
   clearTimeout(releaseWindowTimer);
   if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -248,86 +252,154 @@ function runZrokOnce(args, timeoutMs = 20000) {
   });
 }
 
-function checkUpdatesEnabled() {
-  return configStore.read().settings.checkForUpdates !== false;
+function servicesBusy() {
+  return updater.servicesBusy(activeShares, desiredProfiles, repairStates, starting);
 }
 
-function requestJson(url, timeoutMs = 12000) {
-  return new Promise((resolve, reject) => {
-    const request = https.get(url, {
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': `zrok-desktop/${app.getVersion()}`,
-        'x-github-api-version': '2022-11-28'
+function updateResult(ok = true) {
+  const state = getState();
+  return { ok, available: updateState.status === 'available', update: state.update, state };
+}
+
+function showCached(manifest) {
+  updateState = {
+    status: 'available', phase: 'ready', currentVersion: app.getVersion(),
+    latestVersion: manifest.version, releaseName: 'zrok Desktop v' + manifest.version,
+    releaseUrl: 'https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v' + manifest.version
+  };
+}
+
+async function restoreUpdate() {
+  const settings = configStore.read().settings;
+  if (!portableExe) return false;
+  const failed = path.join(cache.dir, 'failed');
+  try {
+    if (fs.existsSync(failed)) {
+      cache.discard();
+      fs.rmSync(failed);
+      updateState.status = 'rollback';
+      addLog('Portable update failed. Previous executable retained.');
+      return false;
+    }
+    if (settings.updateMode === 'notify') return false;
+    const manifest = await cache.read(app.getVersion(), settings.updateChannel);
+    if (manifest) {
+      showCached(manifest);
+      if (settings.checkForUpdates && settings.updateMode === 'startup') {
+        return (await installUpdate(manifest.version, true)).ok;
       }
-    }, (response) => {
-      let body = '';
-      response.setEncoding('utf8');
-      response.on('data', (chunk) => {
-        body += chunk;
-        if (body.length > 1048576) request.destroy(new Error('Update response exceeded 1 MB'));
-      });
-      response.on('end', () => {
-        if (response.statusCode !== 200) {
-          reject(new Error(`GitHub update check returned HTTP ${response.statusCode || 0}`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(body));
-        } catch (_) {
-          reject(new Error('GitHub update response was not valid JSON'));
-        }
-      });
-    });
-    request.setTimeout(timeoutMs, () => request.destroy(new Error('Update check timed out')));
-    request.once('error', reject);
-  });
+    }
+  } catch (err) {
+    addLog('Ignoring invalid cached update: ' + err.message);
+    updateState.status = 'error';
+  }
+  return false;
 }
 
 async function checkForAppUpdate(options = {}) {
-  const updateSettings = configStore.read().settings;
-  if (!options.manual && !checkUpdatesEnabled()) return { ok: true, skipped: true, update: updateState, state: getState() };
-  const lastCheckedAt = Date.parse(updateSettings.lastUpdateCheckAt || '');
-  if (!options.manual && Number.isFinite(lastCheckedAt) && Date.now() - lastCheckedAt < UPDATE_CHECK_INTERVAL_MS) {
-    return { ok: true, skipped: true, update: updateState, state: getState() };
-  }
-  updateState = { ...updateState, status: 'checking', error: '' };
+  const settings = configStore.read().settings;
+  const last = Date.parse(settings.lastUpdateCheckAt || '');
+  if (installing || app.isQuitting || (!options.manual && (!settings.checkForUpdates ||
+      Date.now() - last < UPDATE_CHECK_INTERVAL_MS))) return updateResult();
+  if (updateJob) return updateJob.promise;
+  const job = new AbortController();
+  updateJob = job;
+  const timeout = setTimeout(() => job.abort(), 30 * 60 * 1000);
+  job.promise = performUpdateCheck(settings, job).finally(() => {
+    clearTimeout(timeout);
+    if (updateJob === job) updateJob = null;
+  });
+  return job.promise;
+}
+
+async function performUpdateCheck(settings, job) {
+  const previous = updateState;
+  const signal = job.signal;
+  updateState = { currentVersion: app.getVersion(), status: 'checking' };
   broadcastState();
   try {
-    const release = parseGitHubRelease(await requestJson(UPDATE_CHECK_URL));
-    if (!release) throw new Error('Latest GitHub release metadata was invalid');
-    const comparison = compareVersions(release.version, app.getVersion());
-    if (comparison === null) throw new Error('Release version could not be compared');
-    const available = comparison > 0;
+    const release = await updater.latest(settings.updateChannel, signal);
+    signal.throwIfAborted();
+    const available = compareVersions(release.version, app.getVersion()) === 1;
     const checkedAt = new Date().toISOString();
     updateState = {
-      status: available ? 'available' : 'current',
-      currentVersion: app.getVersion(),
-      latestVersion: release.version,
-      releaseName: release.name,
-      releaseNotes: release.notes,
-      releaseUrl: release.url,
-      checkedAt,
-      error: ''
+      status: available ? 'available' : 'current', currentVersion: app.getVersion(),
+      latestVersion: release.version, releaseName: release.name, releaseUrl: release.url, checkedAt
     };
     configStore.updateSettings({ lastUpdateCheckAt: checkedAt });
-    addLog(available ? `Application update v${release.version} is available.` : `Application is current at v${app.getVersion()}.`);
-    if (available && updateSettings.lastNotifiedUpdateVersion !== release.version) {
+    if (available && settings.lastNotifiedUpdateVersion !== release.version) {
       configStore.updateSettings({ lastNotifiedUpdateVersion: release.version });
-      notify('zrok Desktop 有新版本', `v${release.version} 已發布，可從設定頁查看。`);
+      notify('zrok Desktop 有新版本', 'v' + release.version + ' 已發布，可從設定頁查看。');
+    }
+    if (portableExe && settings.updateMode !== 'notify') {
+      if (!available || !release.asset) {
+        cache.discard();
+        if (available) updateState.phase = 'manual';
+      } else {
+        updateState.phase = 'downloading';
+        updateState.percent = 0;
+        broadcastState();
+        const cached = await cache.read(app.getVersion(), settings.updateChannel).catch(() => null);
+        signal.throwIfAborted();
+        if (cached?.version !== release.version) {
+          cache.discard();
+          await cache.download(release, signal, percent => {
+            if (signal.aborted) return;
+            updateState.percent = percent;
+            broadcastState();
+          });
+        }
+        signal.throwIfAborted();
+        updateState.phase = 'ready';
+        addLog('Verified portable update v' + release.version);
+      }
     }
     broadcastState();
-    return { ok: true, available, update: updateState, state: getState() };
+    return updateResult();
   } catch (err) {
-    updateState = {
-      ...updateState,
-      status: 'error',
-      checkedAt: new Date().toISOString(),
-      error: err.message
-    };
-    addLog(`Application update check failed: ${err.message}`);
+    if (job !== updateJob || app.isQuitting) return updateResult(false);
+    if (updateState.phase === 'downloading') updateState.phase = 'failed';
+    else if (previous.phase === 'ready') updateState = previous;
+    else updateState.status = 'error';
+    addLog('Update failed: ' + err.message);
     broadcastState();
-    return { ok: false, error: err.message, update: updateState, state: getState() };
+    return updateResult(false);
+  }
+}
+
+async function installUpdate(version, startup = false) {
+  if (!portableExe || installing || updateJob || app.isQuitting || servicesBusy() || keepWindow ||
+      updateState.phase !== 'ready' || updateState.latestVersion !== version) return { ok: false };
+  installing = true;
+  broadcastState();
+  let replacement;
+  try {
+    const settings = configStore.read().settings;
+    const manifest = await cache.read(app.getVersion(), settings.updateChannel);
+    if (!manifest || manifest.version !== version) throw new Error('Update no longer available');
+    replacement = await prepareReplacement(portableExe, cache.dir, manifest);
+    // No await between the last service check and locking out new starts.
+    if (app.isQuitting || servicesBusy() || keepWindow ||
+        (startup && (!settings.checkForUpdates || settings.updateMode !== 'startup'))) {
+      replacement.cancel();
+      return { ok: false };
+    }
+    replacement.commit();
+    app.isQuitting = true;
+    stopHealthMonitor();
+    stopUpdateChecks();
+    app.quit();
+    return { ok: true };
+  } catch (err) {
+    replacement?.cancel();
+    addLog('Portable install failed: ' + err.message);
+    updateState.phase = 'failed';
+    return { ok: false };
+  } finally {
+    if (!app.isQuitting) {
+      installing = false;
+      broadcastState();
+    }
   }
 }
 
@@ -344,6 +416,7 @@ function startUpdateChecks() {
 }
 
 function stopUpdateChecks() {
+  updateJob?.abort();
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   updateCheckTimer = null;
 }
@@ -440,6 +513,7 @@ function scheduleRepair(id, reason = 'process-exited') {
 function reconcileAutoRepairSetting(enabled) {
   if (!enabled) {
     clearAllRepairStates(true);
+    if (!starting) clearInactiveProfiles();
     broadcastState();
     return;
   }
@@ -563,7 +637,7 @@ function getState() {
       label: usingBundled ? '使用內建 zrok CLI' : '使用自訂 zrok CLI',
       bundledPath: bundledZrokPath()
     },
-    update: updateState,
+    update: { ...updateState, blocked: servicesBusy(), installing, portable: Boolean(portableExe) },
     loginItem: app.getLoginItemSettings ? app.getLoginItemSettings({ path: loginExecutablePath() }) : null,
     profiles: config.profiles.map(profileRuntime),
     runningCount: activeShares.size
@@ -924,14 +998,35 @@ function spawnProfileProcess(profile) {
     } finally {
       activeShares.delete(profile.id);
       resolveClose({ code, signal });
-      if (!runtime.intentionalStop && !runtime.starting) scheduleRepair(profile.id, 'process-exited');
+      if (!runtime.intentionalStop && !runtime.starting) {
+        if (autoRepairEnabled()) scheduleRepair(profile.id, 'process-exited');
+        else desiredProfiles.delete(profile.id);
+      }
       broadcastState();
     }
   });
   return runtime;
 }
 
+function clearInactiveProfiles() {
+  for (const id of desiredProfiles) {
+    if (!activeShares.has(id)) desiredProfiles.delete(id);
+  }
+}
+
 async function startProfile(id, options = {}) {
+  if (app.isQuitting) return { ok: false, message: 'Application is restarting.', state: getState() };
+  starting++;
+  try {
+    return await startProfileAttempts(id, options);
+  } finally {
+    starting--;
+    if (!starting && !autoRepairEnabled()) clearInactiveProfiles();
+    if (!app.isQuitting) broadcastState();
+  }
+}
+
+async function startProfileAttempts(id, options) {
   const profile = configStore.read().profiles.find((p) => p.id === id);
   if (!profile) return { ok: false, message: 'Profile not found.', state: getState() };
   if (activeShares.has(id)) return { ok: false, message: 'Profile already running.', state: getState() };
@@ -943,6 +1038,7 @@ async function startProfile(id, options = {}) {
   const retryDelayMs = options.retryDelayMs || 2500;
   let lastStartup = null;
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (app.isQuitting || !desiredProfiles.has(id)) return { ok: false, message: 'Start canceled.', state: getState() };
     let runtime;
     try {
       runtime = spawnProfileProcess(profile);
@@ -1090,6 +1186,10 @@ ipcMain.on('app:keep-window', (event, keep) => {
   scheduleWindowRelease();
 });
 ipcMain.handle('app:checkForUpdates', async () => checkForAppUpdate({ manual: true }));
+ipcMain.handle('app:installUpdate', (event, version) => {
+  if (!isMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame) return { ok: false };
+  return installUpdate(version);
+});
 ipcMain.handle('app:openUpdatePage', async () => openUpdatePage());
 ipcMain.handle('profile:save', async (_event, profile) => {
   try {
@@ -1137,7 +1237,8 @@ ipcMain.handle('share:open-public', async (event, id) => {
     return { ok: false, error: 'Could not open the embedded public share viewer.' };
   }
 });
-ipcMain.handle('settings:update', async (_event, settings) => {
+ipcMain.handle('settings:update', async (event, settings) => {
+  if (!isMainWindowSender(event) || installing) return { ok: false, state: getState() };
   const incomingSettings = settings || {};
   if (Object.prototype.hasOwnProperty.call(incomingSettings, 'skipZrokInterstitial')
     && incomingSettings.skipZrokInterstitial !== true) {
@@ -1150,9 +1251,14 @@ ipcMain.handle('settings:update', async (_event, settings) => {
   if (Object.prototype.hasOwnProperty.call(incomingSettings, 'autoRepair')) {
     reconcileAutoRepairSetting(updated.autoRepair !== false);
   }
-  if (Object.prototype.hasOwnProperty.call(incomingSettings, 'checkForUpdates')) {
-    if (updated.checkForUpdates !== false) setTimeout(() => checkForAppUpdate(), 250);
-    else updateState = { ...updateState, status: 'idle', error: '' };
+  if (['checkForUpdates', 'updateChannel', 'updateMode'].some(k => Object.hasOwn(incomingSettings, k))) {
+    const pending = updateJob;
+    updateJob = null;
+    pending?.abort();
+    updateState = { status: 'idle', currentVersion: app.getVersion() };
+    configStore.updateSettings({ lastUpdateCheckAt: null });
+    if (pending) await pending.promise;
+    if (updated.checkForUpdates) setTimeout(() => checkForAppUpdate(), 250);
   }
   addLog('Updated settings.');
   broadcastState();
@@ -1192,11 +1298,15 @@ if (gotSingleInstanceLock) {
     recordRuntime('child-exit', { type: details.type, reason: details.reason, code: details.exitCode }));
   app.on('will-quit', () => recordRuntime('quit'));
   setInterval(() => recordRuntime('sample'), 300000).unref();
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     app.setAppUserModelId('com.local.zrok-desktop-mvp');
     fs.mkdirSync(portableDataDir, { recursive: true });
+    if (await restoreUpdate() || app.isQuitting) return;
     applyOpenAtLogin(configStore.read().settings.openAtLogin);
     createWindow();
+    mainWindow.webContents.once('did-finish-load', () => {
+      try { acknowledgeReplacement(cache.dir); } catch (err) { addLog('Update acknowledgement failed: ' + err.message); }
+    });
     createTray();
     startHealthMonitor();
     startUpdateChecks();

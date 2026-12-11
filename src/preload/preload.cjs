@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('zrokDesktop', {
 
   getState: () => ipcRenderer.invoke('app:getState'),
   checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
+  installUpdate: (version) => ipcRenderer.invoke('app:installUpdate', version),
   openUpdatePage: () => ipcRenderer.invoke('app:openUpdatePage'),
   saveProfile: (profile) => ipcRenderer.invoke('profile:save', profile),
   deleteProfile: (id) => ipcRenderer.invoke('profile:delete', id),

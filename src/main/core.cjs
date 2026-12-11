@@ -11,6 +11,8 @@ const DEFAULT_CONFIG = {
     openAtLogin: false,
     autoRepair: true,
     checkForUpdates: true,
+    updateMode: 'confirm',
+    updateChannel: 'stable',
     lastUpdateCheckAt: null,
     lastNotifiedUpdateVersion: '',
     zrokBinaryMode: 'bundled',
@@ -212,24 +214,19 @@ function compareVersions(left, right) {
   return a.prerelease.localeCompare(b.prerelease, 'en', { numeric: true }) > 0 ? 1 : -1;
 }
 
-function parseGitHubRelease(payload) {
-  if (!payload || typeof payload !== 'object' || payload.draft || payload.prerelease) return null;
+function parseGitHubRelease(payload, includePreview = false) {
+  if (!payload || typeof payload !== 'object' || payload.draft) return null;
   const version = String(payload.tag_name || '').replace(/^v/i, '');
-  if (!parseVersion(version)) return null;
-  let releaseUrl;
-  try {
-    releaseUrl = new URL(String(payload.html_url || ''));
-  } catch (_) {
-    return null;
-  }
-  if (releaseUrl.protocol !== 'https:' || releaseUrl.hostname !== 'github.com') return null;
-  if (!releaseUrl.pathname.startsWith('/hikoyoshi/zrok-gui-client/releases/')) return null;
+  const parsed = parseVersion(version);
+  if (!parsed || version.length > 64 || (!includePreview && (payload.prerelease || parsed.prerelease))) return null;
+  const releaseUrl = 'https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v' + version;
+  if (payload.html_url !== releaseUrl) return null;
   return {
     version,
     name: String(payload.name || payload.tag_name || `v${version}`).slice(0, 160),
     notes: String(payload.body || '').slice(0, 4000),
     publishedAt: payload.published_at || null,
-    url: releaseUrl.toString()
+    url: releaseUrl
   };
 }
 
@@ -300,6 +297,8 @@ function ensureConfigShape(config) {
     settings: {
       ...DEFAULT_CONFIG.settings,
       ...incomingSettings,
+      updateMode: ['notify', 'startup'].includes(incomingSettings.updateMode) ? incomingSettings.updateMode : 'confirm',
+      updateChannel: incomingSettings.updateChannel === 'preview' ? 'preview' : 'stable',
       skipZrokInterstitial: incomingSettings.skipZrokInterstitial === true
     },
     reservedNames: {

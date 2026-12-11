@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9-rc.3 Portable updates
+
+- Download verified updates in the background and ask before restarting by default.
+- Offer notify-only and next-launch modes plus an optional pre-release channel.
+- Block installation during active shares, starts and repairs. Keep a backup for early startup failures.
+- Require signed Ed25519 update metadata and an exact SHA-256 match.
+
 ## 0.2.9-rc.2 Reduced tray memory usage
 
 - Release the idle renderer three seconds after closing to the tray. Keep active shares running and preserve busy windows and unsaved forms.

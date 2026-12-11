@@ -36,8 +36,8 @@ Windows x64 portable downloads: [latest stable release](https://github.com/hikoy
 - Sensitive enable, private, and share tokens are redacted at the log boundary
 - 遠端 zrok 服務異常不會觸發重啟風暴；程序退出與 Private listener 中斷可自動修復
 - Remote zrok outages do not trigger restart loops; process exits and Private listener failures can be repaired automatically
-- 每日與手動檢查 GitHub Release 更新，只通知而不自動下載或取代 EXE
-- Daily and manual GitHub Release update checks notify only and never replace the portable EXE
+- 從 0.2.9-rc.3 起，預設每天檢查正式版，在背景下載、驗證，等使用者確認後再更新。
+- Starting with 0.2.9-rc.3, the portable app checks daily for stable updates, downloads them in the background and asks before installing.
 - Public share 可選擇使用 App 內嵌 viewer；viewer 預設關閉，且只允許可信的 HTTPS `*.shares.zrok.io` host
 - Public shares can optionally open in an app-owned embedded viewer; it is disabled by default and accepts only trusted HTTPS `*.shares.zrok.io` hosts
 - 內嵌 viewer 預設拒絕 permission、download、popup 與跨來源導覽
@@ -186,8 +186,20 @@ Additional security behavior:
 - The Windows executable is not currently code-signed.
 - Windows SmartScreen 可能顯示未識別的 publisher 警告。
 - Windows SmartScreen may show an unknown-publisher warning.
-- Portable 版本只提供更新通知，不會自行下載或安裝更新。
-- The portable build provides update notifications only and does not download or install updates automatically.
+
+## Portable updates / 免安裝版更新
+
+舊版需先手動升級一次。請在服務停止時完整退出程式，備份原本的 `data`，將新 EXE 放在相同目錄。程式內更新會沿用原檔名，實際版本以「設定」為準。
+
+「設定」可選擇僅通知、下載後確認（預設）、下次啟動時安裝，並可選擇是否接收預發行版。既有的自動檢查關閉設定會保留。服務運行、啟動或等待修復時無法安裝。關閉至系統匣不算重新啟動。
+
+The Windows portable build uses a writable local folder and a small .NET Framework helper. Updates keep the original filename and adjacent data. The helper waits for exit, replaces the launcher, and keeps the old EXE in `data/updates/previous.exe`. If the replacement exits before reporting the first window load, the helper attempts to restore the old EXE. No running services are stopped for installation. The startup mode applies an already verified download before profile auto-start.
+
+### Publishing signed updates
+
+On the Windows signing account, run `npm run dist:portable`, then `npm run release:sign` and `npm run release:zip`. Publish the EXE, its adjacent `.exe.json` and ZIP together under tag `v<version>`. Use a version suffix such as `-rc.3` for pre-releases. Verify the release artifacts before publishing.
+
+The update manifest binds the Windows x64 filename, size and SHA-256 to the Ed25519 key in `src/main/update-public.json`. This is independent of Authenticode. The local signing key is protected with Windows DPAPI under `%LOCALAPPDATA%\zrok-desktop-release`. Never commit or ship private keys. A different key cannot update existing installations. Missing signatures require manual download; invalid updates are rejected.
 - Share folder / folder share GUI 不在目前 MVP 範圍。
 - Share-folder / folder-share GUI is outside the current MVP scope.
 - Windows Credential Manager / keytar 尚未整合。
