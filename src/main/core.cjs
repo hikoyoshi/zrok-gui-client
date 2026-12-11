@@ -117,6 +117,15 @@ function parseShareTokens(text) {
   return Array.from(tokens);
 }
 
+function captureStartupOutput(runtime, text) {
+  if (!runtime.starting) return;
+  runtime.output = (runtime.output + text).slice(-32768);
+  if (!runtime.shareTokens.length) {
+    // A private token may be split between two stdout chunks.
+    runtime.shareTokens = parseShareTokens(runtime.output.replace(/\bzrok2\s+access\s+private\s+[a-zA-Z0-9_-]+$/i, ''));
+  }
+}
+
 function parseShareTableTokens(text, profile = {}) {
   const tokens = new Set();
   const target = profile.target || '';
@@ -386,6 +395,7 @@ module.exports = {
   shouldUseEmbeddedZrokViewer,
   shouldAttachZrokInterstitialHeader,
   parseShareTokens,
+  captureStartupOutput,
   parseShareTableTokens,
   sanitizeSensitiveText,
   isSafeRetryCommand,

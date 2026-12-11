@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.9-rc.2 Reduced tray memory usage
+
+- Release the idle renderer three seconds after closing to the tray. Keep active shares running and preserve busy windows and unsaved forms.
+- Load diagnostics only while visible and limit in-memory logs to 800 entries and 256 Ki characters.
+- Disable hardware acceleration when the embedded viewer is off at startup.
+
+## 0.2.9-rc.1 Long-running sessions
+
+- Bound the CLI startup buffer and avoid unnecessary tray menu rebuilds.
+- Record periodic memory samples and lifecycle events in a size-limited local `data/runtime.jsonl` log with one rotated backup.
+
+## 0.2.8 Bundled zrok CLI update
+
+### Changed
+
+- Updated the bundled Windows x64 zrok CLI from v2.0.4 to v2.0.7.
+- Pinned the upstream v2.0.7 Windows archive SHA-256 and updated third-party notices.
+- Existing portable profiles, reserved URL labels, and language settings remain compatible.
+
+### Reserved URL conflicts
+
+- An HTTP 409 name conflict can persist after an old share has been deleted because of a stale hosted-controller name mapping.
+- Updating the client alone does not clear an existing server-side mapping. Recover the affected reservation only after verifying ownership and that no live share uses it.
+
+### Verified
+
+- All 40 existing automated tests, renderer build, and packaged asset checks passed.
+
 ## 0.2.7 Secure share viewer and token redaction
 
 ### Security

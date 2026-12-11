@@ -7,7 +7,7 @@ const https = require('https');
 const { checkHttpEndpoint } = require('./health.cjs');
 const {
   createConfigStore,
-  parseShareTokens,
+  captureStartupOutput,
   parseShareTableTokens,
   parseReservedNames,
   validateReservedName,
@@ -56,9 +56,17 @@ const portableDataDir = portableDataPath();
 fs.mkdirSync(portableDataDir, { recursive: true });
 app.setPath('userData', path.join(portableDataDir, 'electron-user-data'));
 const configStore = createConfigStore(path.join(portableDataDir, 'config.json'));
+// The dashboard only needs 2D rendering. Embedded sites may require WebGL.
+if (!shouldUseEmbeddedZrokViewer(configStore.read().settings)) app.disableHardwareAcceleration();
 let mainWindow = null;
+let releaseWindowTimer;
+let keepWindow = false;
+let windowBounds;
+let wasMaximized = false;
 let tray = null;
-let logBuffer = [];
+const logBuffer = [];
+let logCharacters = 0;
+let logRevision = 0;
 const activeShares = new Map();
 const embeddedViewers = new Set();
 let viewerSequence = 0;
@@ -86,7 +94,9 @@ if (!gotSingleInstanceLock) {
 }
 
 function restoreMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!app.isReady() || app.isQuitting) return;
+  clearTimeout(releaseWindowTimer);
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
@@ -143,10 +153,16 @@ function sanitizeLog(line) {
 }
 
 function addLog(line) {
-  const entry = `[${new Date().toLocaleTimeString()}] ${sanitizeLog(line)}`;
+  const clean = sanitizeLog(line);
+  // Copy long slices so a short log entry cannot retain an entire output chunk.
+  const message = clean.length > 4096 ? Buffer.from(clean.slice(0, 4096)).toString() : clean;
+  const entry = `[${new Date().toLocaleTimeString()}] ${message}`;
   logBuffer.push(entry);
-  if (logBuffer.length > 800) logBuffer = logBuffer.slice(-800);
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('zrok:log', entry);
+  logRevision++;
+  logCharacters += entry.length;
+  while (logBuffer.length > 800 || logCharacters > 256 * 1024) {
+    logCharacters -= logBuffer.shift().length;
+  }
 }
 
 function notify(title, body) {
@@ -550,7 +566,6 @@ function getState() {
     update: updateState,
     loginItem: app.getLoginItemSettings ? app.getLoginItemSettings({ path: loginExecutablePath() }) : null,
     profiles: config.profiles.map(profileRuntime),
-    logs: logBuffer,
     runningCount: activeShares.size
   };
 }
@@ -686,11 +701,23 @@ function getStaticIndex() {
   return path.join(__dirname, '../../dist/renderer/index.html');
 }
 
+function scheduleWindowRelease() {
+  clearTimeout(releaseWindowTimer);
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.isVisible() || keepWindow || app.isQuitting) return;
+  releaseWindowTimer = setTimeout(() => {
+    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || keepWindow || app.isQuitting) return;
+    win.destroy();
+  }, 3000);
+}
+
 function createWindow() {
   const icon = appIconPath();
+  keepWindow = false;
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 780,
+    ...windowBounds,
     title: 'zrok Desktop MVP',
     backgroundColor: '#09090b',
     icon: icon || undefined,
@@ -705,28 +732,29 @@ function createWindow() {
     console.error('RENDERER_DID_FAIL_LOAD', errorCode, errorDescription, validatedURL);
   });
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    recordRuntime('renderer-exit', { reason: details.reason, code: details.exitCode });
     console.error('RENDERER_PROCESS_GONE', JSON.stringify(details));
   });
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     console.log('RENDERER_CONSOLE', level, message, `${sourceId}:${line}`);
   });
-  mainWindow.webContents.on('did-finish-load', async () => {
-    try {
-      const text = await mainWindow.webContents.executeJavaScript('document.body && document.body.innerText ? document.body.innerText.slice(0, 500) : ""');
-      console.log('RENDERER_READY_TEXT', JSON.stringify(text));
-    } catch (err) {
-      console.error('RENDERER_READY_CHECK_FAILED', err.message);
-    }
-  });
+  if (wasMaximized) mainWindow.maximize();
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) mainWindow.loadURL(devUrl);
   else mainWindow.loadFile(getStaticIndex());
   mainWindow.on('close', (event) => {
     if (!app.isQuitting && configStore.read().settings.closeToTray) {
       event.preventDefault();
+      windowBounds = mainWindow.getNormalBounds();
+      wasMaximized = mainWindow.isMaximized();
       mainWindow.hide();
+      scheduleWindowRelease();
       addLog('Window hidden to tray. Active shares keep running.');
     }
+  });
+  mainWindow.on('closed', () => {
+    clearTimeout(releaseWindowTimer);
+    mainWindow = null;
   });
 }
 
@@ -738,10 +766,15 @@ function trayIconImage() {
   return image;
 }
 
+let traySignature;
 function updateTrayMenu() {
   if (!tray) return;
   const state = getState();
   const running = state.profiles.filter((profile) => profile.status !== 'stopped');
+  const signature = JSON.stringify([state.config.settings.openAtLogin,
+    state.profiles.map(p => [p.id, p.name, p.status])]);
+  if (traySignature === signature) return;
+  traySignature = signature;
   tray.setToolTip(`zrok Desktop MVP — ${running.length}/${state.profiles.length} 執行中`);
   const profileItems = state.profiles.length
     ? state.profiles.map((profile) => ({
@@ -818,6 +851,7 @@ function waitForStartup(profile, runtime, timeoutMs) {
     };
     const timer = setTimeout(() => finish({ ok: true, message: 'Profile is running.', state: getState() }), timeoutMs);
     runtime.closePromise.then(({ code, signal }) => {
+      if (settled) return;
       const output = runtime.output || '';
       finish({
         ok: false,
@@ -868,21 +902,20 @@ function spawnProfileProcess(profile) {
   let previousTokenCount = runtime.shareTokens.length;
   const capture = (chunk) => {
     const text = chunk.toString();
-    runtime.output += text;
-    runtime.shareTokens = Array.from(new Set([...runtime.shareTokens, ...parseShareTokens(runtime.output)]));
+    captureStartupOutput(runtime, text);
+    addLog(text.trimEnd());
+    if (runtime.shareTokens.length === previousTokenCount) return;
     runtime.urls = profile.type === 'public-service'
       ? runtime.shareTokens.map((token) => `https://${token}.shares.zrok.io`)
       : [];
-    addLog(text.trimEnd());
-    if (runtime.shareTokens.length !== previousTokenCount) {
-      previousTokenCount = runtime.shareTokens.length;
-      broadcastState();
-    }
+    previousTokenCount = runtime.shareTokens.length;
+    broadcastState();
   };
   child.stdout.on('data', capture);
   child.stderr.on('data', capture);
   child.on('error', (err) => addLog(`ERROR for ${profile.name}: ${err.message}`));
   child.on('close', async (code, signal) => {
+    recordRuntime('cli-exit', { code, signal, intentional: runtime.intentionalStop });
     addLog(`Profile "${profile.name}" exited. code=${code} signal=${signal}`);
     try {
       await cleanupRuntimeShares(profile, runtime);
@@ -922,6 +955,7 @@ async function startProfile(id, options = {}) {
     lastStartup = startup;
     if (startup.ok) {
       runtime.starting = false;
+      runtime.output = '';
       runtime.healthStatus = 'checking';
       runtime.healthFailureCount = 0;
       clearRepairState(id);
@@ -1046,6 +1080,15 @@ ipcMain.handle('zrok:deleteName', async (_event, name) => {
 ipcMain.handle('zrok:listShares', async () => runZrok(['list', 'shares'], 20000, { attempts: 3, retryDelayMs: 2000 }));
 
 ipcMain.handle('app:getState', async () => getState());
+ipcMain.handle('app:logs', (event, revision) => {
+  if (!isMainWindowSender(event) || revision === logRevision) return null;
+  return { revision: logRevision, text: logBuffer.join('\n') };
+});
+ipcMain.on('app:keep-window', (event, keep) => {
+  if (!isMainWindowSender(event)) return;
+  keepWindow = keep === true;
+  scheduleWindowRelease();
+});
 ipcMain.handle('app:checkForUpdates', async () => checkForAppUpdate({ manual: true }));
 ipcMain.handle('app:openUpdatePage', async () => openUpdatePage());
 ipcMain.handle('profile:save', async (_event, profile) => {
@@ -1128,7 +1171,27 @@ ipcMain.handle('settings:selectZrokBinary', async () => {
   return { ok: true, path: selected, state: getState() };
 });
 
+// Keep diagnostics local and exclude command lines, URLs, tokens and error messages.
+function recordRuntime(event, details = {}) {
+  try {
+    const file = path.join(portableDataDir, 'runtime.jsonl');
+    if (fs.statSync(file, { throwIfNoEntry: false })?.size >= 524288) {
+      fs.renameSync(file, file + '.1');
+    }
+    const { rss, heapUsed } = process.memoryUsage();
+    fs.appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), event,
+      version: app.getVersion(), pid: process.pid, rss, heapUsed, shares: activeShares.size, ...details }) + '\n');
+  } catch { /* A logging failure must not interrupt shares. */ }
+}
+
 if (gotSingleInstanceLock) {
+  recordRuntime('start');
+  process.on('uncaughtExceptionMonitor', (error, origin) =>
+    recordRuntime('exception', { origin, type: error?.name }));
+  app.on('child-process-gone', (_, details) =>
+    recordRuntime('child-exit', { type: details.type, reason: details.reason, code: details.exitCode }));
+  app.on('will-quit', () => recordRuntime('quit'));
+  setInterval(() => recordRuntime('sample'), 300000).unref();
   app.whenReady().then(() => {
     app.setAppUserModelId('com.local.zrok-desktop-mvp');
     fs.mkdirSync(portableDataDir, { recursive: true });
@@ -1141,9 +1204,8 @@ if (gotSingleInstanceLock) {
     setTimeout(() => autoStartProfiles(), 1200);
   });
 }
-app.on('window-all-closed', (event) => {
-  if (!app.isQuitting) event.preventDefault();
-});
+// Subscribing keeps the main process and its shares alive without any windows.
+app.on('window-all-closed', () => {});
 app.on('before-quit', (event) => {
   if (app.isQuitting) return;
   event.preventDefault();

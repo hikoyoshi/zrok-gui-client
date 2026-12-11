@@ -1,6 +1,6 @@
 {
   "name": "zrok-desktop",
-  "version": "0.2.7",
+  "version": "0.2.9-rc.2",
   "private": false,
   "author": "zrok Desktop contributors",
   "description": "Unofficial third-party React + Electron desktop client for zrok",

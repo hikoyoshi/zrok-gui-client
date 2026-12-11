@@ -12,9 +12,9 @@ An unofficial third-party desktop client for zrok, built with React, Electron, a
 
 ## Current Release / 目前版本
 
-目前版本為 **0.2.7**。請從 [GitHub Releases](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.7) 下載 Windows x64 portable release，並依 release notes 核對 checksum。
+Windows x64 免安裝版：[最新正式版](https://github.com/hikoyoshi/zrok-gui-client/releases/latest) 或 [0.2.9-rc.2 預發行版](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.9-rc.2)。預發行版降低縮至系統匣時的記憶體用量。請依版本說明核對 SHA-256。
 
-The current release is **0.2.7**. Download the Windows x64 portable release from [GitHub Releases](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.7) and verify its checksum against the release notes.
+Windows x64 portable downloads: [latest stable release](https://github.com/hikoyoshi/zrok-gui-client/releases/latest) or [0.2.9-rc.2 pre-release](https://github.com/hikoyoshi/zrok-gui-client/releases/tag/v0.2.9-rc.2) with reduced tray memory usage. Verify the SHA-256 against the release notes.
 
 ## Features / 功能
 
@@ -201,9 +201,9 @@ Additional security behavior:
 
 The original source code in this project is licensed under the MIT License. See [`LICENSE`](LICENSE).
 
-本專案可以下載並在 portable release 中 bundle `zrok2` v2.0.4；zrok 是獨立的 Apache License 2.0 元件，請參考 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 與 [`licenses/zrok/LICENSE`](licenses/zrok/LICENSE)。
+本專案可以下載並在 portable release 中 bundle `zrok2` v2.0.7；zrok 是獨立的 Apache License 2.0 元件，請參考 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 與 [`licenses/zrok/LICENSE`](licenses/zrok/LICENSE)。
 
-This project may download and bundle `zrok2` v2.0.4 in portable releases. zrok is a separate Apache License 2.0 component. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`licenses/zrok/LICENSE`](licenses/zrok/LICENSE).
+This project may download and bundle `zrok2` v2.0.7 in portable releases. zrok is a separate Apache License 2.0 component. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`licenses/zrok/LICENSE`](licenses/zrok/LICENSE).
 
 ## Report Issues / 回報問題
 

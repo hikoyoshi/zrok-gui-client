@@ -5,10 +5,10 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const https = require('https');
 
-const VERSION = 'v2.0.4';
-const ASSET_NAME = 'zrok_2.0.4_windows_amd64.tar.gz';
+const VERSION = 'v2.0.7';
+const ASSET_NAME = 'zrok_2.0.7_windows_amd64.tar.gz';
 const ASSET_URL = `https://github.com/openziti/zrok/releases/download/${VERSION}/${ASSET_NAME}`;
-const EXPECTED_SHA256 = '8e4062a159f65c3735d67d82de0f6a6f59555e9f98a786e80c1e6ab22d92d8c9';
+const EXPECTED_SHA256 = '5741570ddd73d5a2b409ab8b4dc6af2d3e06cafbb4cad216efecd141e74a39de';
 const root = path.join(__dirname, '..');
 const targetDir = path.join(root, 'resources', 'bin', 'win32-x64');
 const target = path.join(targetDir, 'zrok2.exe');

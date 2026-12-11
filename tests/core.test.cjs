@@ -7,6 +7,7 @@ const {
   validateReservedName,
   validateTarget,
   parseShareTokens,
+  captureStartupOutput,
   parseShareTableTokens,
   parseReservedNames,
   normalizeReservedNameItems,
@@ -53,6 +54,27 @@ test('validateTarget accepts host port and normalizes numeric port', () => {
 test('validateTarget rejects invalid ports', () => {
   assert.equal(validateTarget('127.0.0.1:99999').ok, false);
   assert.equal(validateTarget('127.0.0.1:notaport').ok, false);
+});
+
+test('share output stays bounded and ignores later traffic after startup', () => {
+  const runtime = { starting: true, output: '', shareTokens: [] };
+  captureStartupOutput(runtime, 'x'.repeat(100000) + '\nexample123.shares.');
+  captureStartupOutput(runtime, 'zrok.io\n');
+  assert.deepEqual(runtime.shareTokens, ['example123']);
+  assert.ok(runtime.output.length <= 32768);
+  runtime.starting = false;
+  const before = runtime.output;
+  for (let i = 0; i < 100000; i++) captureStartupOutput(runtime, 'other1234.shares.zrok.io\n');
+  assert.equal(runtime.output, before);
+  assert.deepEqual(runtime.shareTokens, ['example123']);
+});
+
+test('a split private token is not captured before the delimiter arrives', () => {
+  const runtime = { starting: true, output: '', shareTokens: [] };
+  captureStartupOutput(runtime, 'zrok2 access private abcdef');
+  assert.deepEqual(runtime.shareTokens, []);
+  captureStartupOutput(runtime, 'ghi123\n');
+  assert.deepEqual(runtime.shareTokens, ['abcdefghi123']);
 });
 
 test('parseShareTokens extracts zrok endpoint tokens', () => {
