@@ -50,7 +50,8 @@ const api = window.zrokDesktop || {
   openPublicShare: async (profileId) => ({ ok: true, mode: 'preview', profileId, state: mockState }),
   updateSettings: async (settings) => ({ ok: true, state: { ...mockState, config: { ...mockState.config, settings: { ...mockState.config.settings, ...settings } } } }),
   selectZrokBinary: async () => ({ ok: false, canceled: true, state: mockState }),
-  onLog: () => () => {},
+  getLogs: async () => ({ revision: 1, text: mockState.logs.join('\n') }),
+  keepWindow: () => {},
   onState: () => () => {}
 };
 
@@ -71,6 +72,27 @@ function emptyForm() {
   return { id: '', type: 'public-service', name: '', target: '127.0.0.1:3000', reservedName: '', shareToken: '', bind: '127.0.0.1:9191', autoStart: false };
 }
 
+function DiagnosticLog() {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    let revision = -1;
+    let disposed = false;
+    let timer;
+    async function refresh() {
+      const logs = document.hidden ? null : await api.getLogs(revision);
+      if (disposed) return;
+      if (logs) {
+        revision = logs.revision;
+        setText(logs.text);
+      }
+      timer = setTimeout(refresh, 1000);
+    }
+    refresh();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, []);
+  return <pre>{text || 'No logs yet.'}</pre>;
+}
+
 function App() {
   const [state, setState] = useState(mockState);
   const [activeTab, setActiveTab] = useState('services');
@@ -85,10 +107,12 @@ function App() {
 
   useEffect(() => {
     api.getState().then(setState);
-    const offLog = api.onLog((line) => setState((s) => ({ ...s, logs: [...(s.logs || []), line].slice(-800) })));
     const offState = api.onState(setState);
-    return () => { offLog(); offState(); };
+    return offState;
   }, []);
+
+  const keepWindow = Boolean(busy || enableToken || nameToCreate || JSON.stringify(form) !== JSON.stringify(emptyForm()));
+  useEffect(() => { api.keepWindow(keepWindow); }, [keepWindow]);
 
   const reservedItems = state.config?.reservedNames?.items || [];
   const settings = state.config?.settings || {};
@@ -376,7 +400,7 @@ function App() {
     </section>}
 
     {activeTab === 'diagnostics' && <section className="tab-panel grid logs-grid">
-      <div className="card logs"><h2><Terminal size={18}/> {t('logs')}</h2><pre>{(state.logs || []).join('\n') || 'No logs yet.'}</pre></div>
+      <div className="card logs"><h2><Terminal size={18}/> {t('logs')}</h2><DiagnosticLog /></div>
       <div className="card result"><h2><Wrench size={18}/> {t('commandResult')}</h2><div className="actions"><button className="danger" onClick={() => run(t('stopAll'), () => api.stopAll())} disabled={busy || !runningProfiles.length}>{t('stopAll')}</button><button onClick={() => run('List shares', () => api.listShares())} disabled={busy}>{t('listShares')}</button><button onClick={() => run('zrok overview', () => api.overview())} disabled={busy}>Overview</button></div><pre>{result || t('diagnosticsPlaceholder')}</pre></div>
     </section>}
   </main>;

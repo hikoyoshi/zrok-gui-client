@@ -4,14 +4,14 @@ This project is an unofficial third-party desktop client. It is not affiliated w
 
 ## zrok2
 
-This application can download and bundle `zrok2` version `v2.0.4` for Windows x64.
+This application can download and bundle `zrok2` version `v2.0.7` for Windows x64.
 
 - Project: [openziti/zrok](https://github.com/openziti/zrok)
-- Version: `v2.0.4` (`6ff92039`)
-- License: [Apache License 2.0](https://github.com/openziti/zrok/blob/v2.0.4/LICENSE)
-- Source release: [zrok v2.0.4](https://github.com/openziti/zrok/releases/tag/v2.0.4)
-- Windows x64 asset: `zrok_2.0.4_windows_amd64.tar.gz`
-- Asset SHA-256: `8e4062a159f65c3735d67d82de0f6a6f59555e9f98a786e80c1e6ab22d92d8c9`
+- Version: `v2.0.7` (`79300f73`)
+- License: [Apache License 2.0](https://github.com/openziti/zrok/blob/v2.0.7/LICENSE)
+- Source release: [zrok v2.0.7](https://github.com/openziti/zrok/releases/tag/v2.0.7)
+- Windows x64 asset: `zrok_2.0.7_windows_amd64.tar.gz`
+- Asset SHA-256: `5741570ddd73d5a2b409ab8b4dc6af2d3e06cafbb4cad216efecd141e74a39de`
 
 The zrok license is separate from this project's MIT license. The download script verifies the pinned asset checksum before extracting `zrok2.exe`.
 

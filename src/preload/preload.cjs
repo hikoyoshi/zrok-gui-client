@@ -21,11 +21,8 @@ contextBridge.exposeInMainWorld('zrokDesktop', {
   updateSettings: (settings) => ipcRenderer.invoke('settings:update', settings),
   selectZrokBinary: () => ipcRenderer.invoke('settings:selectZrokBinary'),
 
-  onLog: (callback) => {
-    const listener = (_event, line) => callback(line);
-    ipcRenderer.on('zrok:log', listener);
-    return () => ipcRenderer.removeListener('zrok:log', listener);
-  },
+  getLogs: (revision) => ipcRenderer.invoke('app:logs', revision),
+  keepWindow: (keep) => ipcRenderer.send('app:keep-window', keep),
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('app:state', listener);
