@@ -8,7 +8,10 @@ files:
   - src/preload/**/*
   - dist/renderer/**/*
 
+beforePack: scripts/build-update-helper.cjs
 extraResources:
+  - from: output/helper/PortableUpdate.exe
+    to: PortableUpdate.exe
   - from: resources/bin
     to: bin
     filter:
